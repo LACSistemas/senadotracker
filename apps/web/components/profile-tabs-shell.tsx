@@ -53,14 +53,14 @@ export function ProfileTabsShell({initial,root,children}:{initial:ProfileTab;roo
     show(tab,`${url.pathname}${url.hash}`,url.hash);
   };
 
-  return <div className="page-shell grid gap-8 pb-10 pt-2 lg:grid-cols-[210px_minmax(0,1fr)]" onClick={intercept}>
-    <aside className="min-w-0 lg:sticky lg:top-20 lg:self-start">
-      <nav aria-label="Seções do perfil" className="overflow-x-auto rounded-2xl border bg-card p-2">
-        <div className="flex min-w-max gap-1 lg:min-w-0 lg:flex-col">{ITEMS.map(([key,label,suffix])=>
-          <a key={key} href={`${root}${suffix}`} aria-current={active===key?'page':undefined} className="focus-ring inline-flex min-h-11 items-center rounded-xl px-4 py-3 text-sm font-bold text-muted-foreground no-underline transition hover:bg-muted aria-[current=page]:bg-primary aria-[current=page]:text-primary-foreground">{label}</a>)}
-        </div>
-      </nav>
-    </aside>
-    <div ref={content} data-profile-section={active} data-animate={animate} className="profile-section-content min-w-0 scroll-mt-24 space-y-16">{children}</div>
+  return <div onClick={intercept}>
+    <nav aria-label="Seções do perfil" className="sticky top-[65px] z-20 overflow-x-auto border-b bg-background/95 backdrop-blur">
+      <div className="page-shell flex min-w-max gap-1">{ITEMS.map(([key,label,suffix])=>
+        <a key={key} href={`${root}${suffix}`} aria-current={active===key?'page':undefined} className="focus-ring border-b-2 border-transparent px-4 py-3 text-sm font-semibold text-muted-foreground no-underline aria-[current=page]:border-primary aria-[current=page]:text-primary">{label}</a>)}
+      </div>
+    </nav>
+    <div className="page-shell pb-10 pt-6">
+      <div ref={content} data-profile-section={active} data-animate={animate} className="profile-section-content min-w-0 scroll-mt-24 space-y-16">{children}</div>
+    </div>
   </div>;
 }

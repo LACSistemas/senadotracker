@@ -1,12 +1,12 @@
 'use client';
 import { useState } from 'react';
-import { Landmark, TrendingUp, Vote, WalletCards } from 'lucide-react';
+import { Landmark, MapPin, TrendingUp, Vote, WalletCards } from 'lucide-react';
 import type { publishedPersonElectoralProfile } from '@senadotracker/db';
 import type { DataCoverage } from '@senadotracker/domain';
 import { LineChart } from '@/components/charts';
 import { EmptyState } from '@/components/empty-state';
 import { KpiCard, KpiGrid } from '@/components/metrics';
-import { SectionHeader } from '@/components/section-navigation';
+import { NumberedSection } from '@/components/profile/numbered-section';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -18,13 +18,14 @@ const date=(value:string|null)=>value?new Intl.DateTimeFormat('pt-BR',{timeZone:
 
 export function ElectoralProfileSection({data}:{data:ElectoralProfile|null}){
   const [year,setYear]=useState('all'),[office,setOffice]=useState('all'),[result,setResult]=useState('all');
-  if(!data||!data.elections.length)return <section><SectionHeader number={7} id="eleicoes" title="Eleições e patrimônio" description="Candidaturas, votos, campanha e bens dependem de vínculo seguro com os lotes do TSE."/><div className="mt-6"><EmptyState title="Nenhuma candidatura vinculada" description={data?.coverage.note??'Não foi possível consultar os lotes eleitorais publicados.'}/></div></section>;
-  const years=[...new Set(data.elections.map(item=>String(item.candidacy.year)))].sort((a,b)=>Number(b)-Number(a));
+  if(!data||!data.elections.length)return <NumberedSection number={8} id="eleicoes" title="Eleições e patrimônio" description="Candidaturas, votos, campanha e bens dependem de vínculo seguro com os lotes do TSE."><div className="mt-6"><EmptyState title="Nenhuma candidatura vinculada" description={data?.coverage.note??'Não foi possível consultar os lotes eleitorais publicados.'}/></div></NumberedSection>;
+  const years=[...new Set([...data.elections.map(item=>String(item.candidacy.year)),...data.territorialVotes.map(item=>String(item.year))])].sort((a,b)=>Number(b)-Number(a));
   const offices=[...new Set(data.elections.map(item=>item.candidacy.office))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
   const results=[...new Set(data.elections.flatMap(item=>item.candidacy.result?[item.candidacy.result]:[]))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
   const filtered=data.elections.filter(item=>(year==='all'||String(item.candidacy.year)===year)&&(office==='all'||item.candidacy.office===office)&&(result==='all'||item.candidacy.result===result));
   const latest=filtered[0]??data.elections[0]!,series=data.patrimony.filter(item=>year==='all'||String(item.year)===year).map(item=>({label:String(item.year),value:item.valueCents/100}));
-  return <section><SectionHeader number={7} id="eleicoes" title="Eleições e patrimônio" description="Valores declarados em cada eleição; não representam patrimônio atual."/>
+  const territorial=year==='all'?data.territorialVotes.find(item=>item.year===latest.candidacy.year)??data.territorialVotes[0]:data.territorialVotes.find(item=>String(item.year)===year);
+  return <NumberedSection number={8} id="eleicoes" title="Eleições e patrimônio" description="Valores declarados em cada eleição; não representam patrimônio atual.">
     <div className="mt-6 grid gap-4 rounded-2xl border bg-card p-5 md:grid-cols-3"><label className="text-sm font-bold">Ano<NativeSelect className="mt-2" value={year} onChange={event=>setYear(event.target.value)}><option value="all">Todos os anos</option>{years.map(value=><option key={value}>{value}</option>)}</NativeSelect></label><label className="text-sm font-bold">Cargo<NativeSelect className="mt-2" value={office} onChange={event=>setOffice(event.target.value)}><option value="all">Todos os cargos</option>{offices.map(value=><option key={value}>{value}</option>)}</NativeSelect></label><label className="text-sm font-bold">Resultado oficial<NativeSelect className="mt-2" value={result} onChange={event=>setResult(event.target.value)}><option value="all">Todos os resultados</option>{results.map(value=><option key={value}>{value}</option>)}</NativeSelect></label></div>
     <KpiGrid className="mt-6 xl:grid-cols-3">
       <KpiCard label="Última candidatura" value={`${latest.candidacy.office} · ${latest.candidacy.year}`} coverage={latest.coverage.election as DataCoverage} comparison={latest.candidacy.result}/>
@@ -33,6 +34,10 @@ export function ElectoralProfileSection({data}:{data:ElectoralProfile|null}){
     </KpiGrid>
     {data.changes.length?<div className="mt-6 grid gap-3 md:grid-cols-2">{data.changes.map(change=><div key={`${change.fromYear}:${change.toYear}`} className="rounded-2xl border bg-secondary/40 p-5"><p className="flex items-center gap-2 text-sm font-bold"><TrendingUp size={17}/>Variação declarada · {change.fromYear}→{change.toYear}</p><p className="mt-2 text-2xl font-black">{change.changeRate===null?'—':new Intl.NumberFormat('pt-BR',{style:'percent',maximumFractionDigits:1,signDisplay:'always'}).format(change.changeRate)}</p><p className="mt-1 text-sm text-muted-foreground">{reais(change.fromCents)} → {reais(change.toCents)}</p><p className="mt-3 text-xs leading-5 text-muted-foreground">{change.note}</p></div>)}</div>:null}
     {series.length?<div className="mt-8"><LineChart title="Total de bens declarados por eleição (R$)" data={series} coverage={data.coverage}/><p className="mt-3 text-xs text-muted-foreground">Comparação nominal em reais entre declarações de pleitos distintos. A série não mede enriquecimento, valorização nem patrimônio atual.</p></div>:null}
+    {territorial&&territorial.municipalities.length?<div className="mt-8"><h3 className="flex items-center gap-2 text-xl font-bold"><MapPin size={18}/>De onde vieram os votos — {territorial.year}</h3><p className="mt-1 text-sm text-muted-foreground">{territorial.totalVotes.toLocaleString('pt-BR')} votos nominais em {territorial.municipalityCount} {territorial.municipalityCount===1?'município':'municípios'} do {territorial.uf}, por ordem de volume. Município identificado por nome e UF casados contra a base do IBGE.</p>
+      <div tabIndex={0} role="region" aria-label={`Municípios por volume de votos em ${territorial.year}, com rolagem vertical`} className="focus-ring mt-4 max-h-[420px] overflow-y-auto rounded-xl border"><table className="w-full text-left text-sm"><caption className="sr-only">Municípios por volume de votos em {territorial.year}</caption><thead className="sticky top-0 bg-card"><tr className="border-b"><th className="p-3">Município</th><th className="p-3 text-right">Votos</th><th className="p-3 text-right">% do total</th></tr></thead><tbody>{territorial.municipalities.map(m=><tr className="border-b" key={m.ibge7??m.name}><td className="p-3">{m.name??'Município não identificado'}</td><td className="p-3 text-right font-bold tabular-nums">{m.votes.toLocaleString('pt-BR')}</td><td className="p-3 text-right text-muted-foreground tabular-nums">{(100*m.votes/territorial.totalVotes).toFixed(1)}%</td></tr>)}</tbody></table></div>
+      <p className="mt-3 text-xs text-muted-foreground">Fonte: TSE (votação por candidato, município e zona). Cobre só os pleitos com candidatura vinculada a esta pessoa.</p>
+    </div>:null}
     <div className="mt-8 space-y-6">{filtered.length?filtered.map(item=><Card key={`${item.candidacy.electionId}:${item.candidacy.sequenceId}`}>
       <CardHeader><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-xl font-bold">{item.candidacy.office} — {item.candidacy.year}</h3><p className="mt-1 text-sm text-muted-foreground">{item.candidacy.party??'Partido não informado'} · candidatura {item.candidacy.ballotName}</p></div><Badge>{item.candidacy.result??'Resultado não informado'}</Badge></div></CardHeader>
       <CardContent className="space-y-6"><dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><div><dt className="text-sm text-muted-foreground">Data da eleição</dt><dd className="mt-1 font-bold">{date(item.candidacy.electionDate??null)}</dd></div><div><dt className="text-sm text-muted-foreground">Votos</dt><dd className="mt-1 font-bold">{item.candidacy.votes?.toLocaleString('pt-BR')??'Não informado'}</dd></div><div><dt className="text-sm text-muted-foreground">Receitas de campanha</dt><dd className="mt-1 font-bold">{item.revenues.length?reais(item.revenueTotalCents):'Indisponíveis'}</dd></div><div><dt className="text-sm text-muted-foreground">Despesas de campanha</dt><dd className="mt-1 font-bold">{item.expenses.length?reais(item.expenseTotalCents):'Indisponíveis'}</dd></div></dl>
@@ -40,5 +45,17 @@ export function ElectoralProfileSection({data}:{data:ElectoralProfile|null}){
         {item.revenues.length?<div><h4 className="flex items-center gap-2 font-bold"><WalletCards size={17}/>Quem financiou a campanha</h4><p className="mt-2 text-sm text-muted-foreground">Principais receitas identificadas no lote do TSE, ordenadas por valor.</p><div tabIndex={0} role="region" aria-label={`Financiadores da campanha de ${item.candidacy.year}, com rolagem horizontal`} className="focus-ring mt-3 overflow-x-auto"><table className="w-full min-w-[680px] text-left text-sm"><caption className="sr-only">Financiadores da campanha de {item.candidacy.year}</caption><thead><tr className="border-b"><th className="p-3">Financiador</th><th className="p-3">CPF/CNPJ publicado</th><th className="p-3">Tipo</th><th className="p-3 text-right">Valor</th></tr></thead><tbody>{[...item.revenues].sort((a,b)=>b.valueCents-a.valueCents).slice(0,30).map(transaction=><tr className="border-b" key={`${transaction.transactionId}:${transaction.version}`}><td className="p-3 font-semibold">{transaction.counterparty??'Não informado'}</td><td className="p-3 text-muted-foreground">{transaction.counterpartyDocument??'Não publicado'}</td><td className="p-3">{transaction.category??transaction.description??'Receita'}</td><td className="p-3 text-right font-bold">{reais(transaction.valueCents)}</td></tr>)}</tbody><tfoot><tr><th className="p-3" colSpan={3}>Total de receitas identificadas</th><td className="p-3 text-right font-bold">{reais(item.revenueTotalCents)}</td></tr></tfoot></table></div></div>:null}
         {!item.revenues.length&&!item.expenses.length?<p className="rounded-xl border bg-muted/30 p-4 text-sm"><strong>Contas de campanha indisponíveis.</strong> {item.coverage.campaign.note}</p>:null}
       </CardContent></Card>):<EmptyState title="Nenhuma candidatura neste recorte" description="Os filtros usam apenas ano, cargo e resultado publicados pelo TSE. Cobertura ausente de campanha não exclui candidaturas nem bens."/>}</div>
-  </section>;
+  </NumberedSection>;
+}
+
+/** Resumo compacto pra seção "05 Como evoluíram os bens declarados?" da Visão Geral — mesma série
+ * de `data.patrimony`/`data.changes` já computada por `publishedPersonElectoralProfile`. */
+export function PatrimonySummary({data}:{data:ElectoralProfile|null}){
+  if(!data||!data.patrimony.length)return null;
+  const series=data.patrimony.map(item=>({label:String(item.year),value:item.valueCents/100}));
+  const change=data.changes.at(-1);
+  return <div className="grid gap-6 lg:grid-cols-[1.3fr_.7fr]">
+    <LineChart title="Total de bens declarados por eleição (R$)" data={series} coverage={data.coverage}/>
+    {change&&<div className="rounded-2xl border bg-secondary/40 p-5"><p className="text-sm font-bold">Variação declarada · {change.fromYear}→{change.toYear}</p><p className="mt-2 text-3xl font-black">{change.changeRate===null?'—':new Intl.NumberFormat('pt-BR',{style:'percent',maximumFractionDigits:1,signDisplay:'always'}).format(change.changeRate)}</p><p className="mt-1 text-sm text-muted-foreground">{reais(change.fromCents)} → {reais(change.toCents)}</p></div>}
+  </div>;
 }

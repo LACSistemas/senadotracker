@@ -2,23 +2,10 @@ import { CalendarDays, Flag } from 'lucide-react';
 import type { Profile } from '@senadotracker/domain';
 import { PartyLogo } from '@/components/party-logo';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { displayedParties } from '@/lib/party-timeline';
 
 const format = (value: string | null) => value ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC' }).format(new Date(value.slice(0, 10) + 'T12:00:00Z')) : null;
 const today = new Date().toISOString().slice(0, 10);
-
-function displayedParties(profile: Profile) {
-  const rows = [...profile.parties].sort((a, b) => a.start.localeCompare(b.start));
-  const result: Array<{ party: string; start: string; end: string | null; keys: string[] }> = [];
-  for (const row of rows) {
-    const prior = result.at(-1);
-    const closeEnough = prior?.end && new Date(row.start.slice(0, 10)).getTime() - new Date(prior.end.slice(0, 10)).getTime() <= 3 * 86_400_000;
-    if (prior?.party === row.party && (!prior.end || closeEnough)) {
-      prior.end = row.end;
-      prior.keys.push(row.key);
-    } else result.push({ party: row.party, start: row.start, end: row.end, keys: [row.key] });
-  }
-  return result;
-}
 
 export function MandateOverview({ profile }: { profile: Profile }) {
   const memberships = displayedParties(profile);

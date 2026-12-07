@@ -5,7 +5,7 @@ import { DataTable, type DataColumn } from '@/components/data-table';
 import { EmptyState } from '@/components/empty-state';
 import { CoverageBadge } from '@/components/metrics';
 import { GroupedBarChart, RankedBars, StackedBarChart } from '@/components/charts';
-import { SectionHeader } from '@/components/section-navigation';
+import { NumberedSection } from '@/components/profile/numbered-section';
 import { FinancialLadder } from '@/components/supplier-dossier';
 import { PIX_EMPTY_COPY, PIX_PERIOD, beneficiaryLabel, brlCompact, brlFull, buildPixStory, percent, plural, type PixProfileData } from '@/lib/pix-profile-model';
 
@@ -21,10 +21,10 @@ function Block({ title, description, children }: { title: string; description?: 
  * Roteiro: quanto destinou → quanto foi pago → para onde → para quê → custeio × investimento → evolução → emendas e planos concretos.
  * Todos os números vêm de `parliamentarianPixSummary` (somente autoria revisada); nada aqui decide identidade.
  */
+const emendasPixHeader = { number: 5, id: 'emendas-pix', title: 'Emendas Pix', description: 'Veja quanto o parlamentar destinou por transferências especiais, para onde os recursos foram e quanto já foi pago.' } as const;
 export function PixProfileSection({ data, root, page = 1, votePage = 1 }: { data: PixProfileData; root: string; page?: number; votePage?: number }) {
-  const header = <SectionHeader number={5} id="emendas-pix" title="Emendas Pix" description="Veja quanto o parlamentar destinou por transferências especiais, para onde os recursos foram e quanto já foi pago."/>;
-  if (data.status === 'unavailable') return <section>{header}<div className="mt-6"><EmptyState title="Emendas Pix indisponíveis no momento" description="Não foi possível consultar a coleta publicada. O restante do perfil não é afetado."/></div></section>;
-  if (data.status === 'empty') { const copy = PIX_EMPTY_COPY[data.reason]; return <section>{header}<div className="mt-6"><EmptyState title={copy.title} description={copy.description}/></div></section>; }
+  if (data.status === 'unavailable') return <NumberedSection {...emendasPixHeader}><EmptyState title="Emendas Pix indisponíveis no momento" description="Não foi possível consultar a coleta publicada. O restante do perfil não é afetado."/></NumberedSection>;
+  if (data.status === 'empty') { const copy = PIX_EMPTY_COPY[data.reason]; return <NumberedSection {...emendasPixHeader}><EmptyState title={copy.title} description={copy.description}/></NumberedSection>; }
 
   const { summary } = data, f = summary.financials;
   const story = buildPixStory(summary, { page });
@@ -48,7 +48,7 @@ export function PixProfileSection({ data, root, page = 1, votePage = 1 }: { data
   const pageHref = (next: number) => `${root}/atuacao-parlamentar?paginaEmendas=${next}${votePage > 1 ? `&paginaVotos=${votePage}` : ''}#emendas-pix-lista`;
   const sourceNote = `Fontes: Transferegov (Transferências Especiais) e Portal da Transparência (Emendas parlamentares)${updated ? `, coleta de ${updated}` : ''}.`;
 
-  return <section>{header}
+  return <NumberedSection {...emendasPixHeader}>
 
     <div className="card-elevated mt-6 rounded-3xl border bg-card p-6 lg:p-7"><div className="grid gap-8 lg:grid-cols-[1.1fr_.9fr] lg:items-start">
       <div className="min-w-0">
@@ -93,5 +93,21 @@ export function PixProfileSection({ data, root, page = 1, votePage = 1 }: { data
       <p>{story.authorship}</p>
       <p>{sourceNote} <a className="font-bold text-primary underline" href="https://www.transferegov.sistema.gov.br/" target="_blank" rel="noreferrer">Transferegov ↗</a> · <a className="font-bold text-primary underline" href="https://portaldatransparencia.gov.br/emendas" target="_blank" rel="noreferrer">Portal da Transparência ↗</a></p>
     </aside>
-  </section>;
+  </NumberedSection>;
+}
+
+/** Resumo compacto pra seção "03 Para onde destinou recursos?" da Visão Geral — mesmo `data` já
+ * buscado pra `PixProfileSection`, só um 2º caminho de render mais curto sobre o mesmo `summary`. */
+export function PixOverviewCard({ data }: { data: Extract<PixProfileData, { status: 'available' }> }) {
+  const { summary } = data, f = summary.financials;
+  const story = buildPixStory(summary, { page: 1 });
+  const paidRatio = f.paidAmount !== null && f.destinedAmount > 0 ? Math.min(100, 100 * f.paidAmount / f.destinedAmount) : null;
+  const top = summary.topBeneficiaries.slice(0, 3).map((b, index) => { const label = beneficiaryLabel(b.name, b.enteType, b.municipalityName); return { key: `${b.cnpj ?? 'sem-cnpj'}:${index}`, title: label.title, uf: b.uf, amount: b.destinedAmount }; });
+  return <div className="grid gap-6 lg:grid-cols-[1.1fr_.9fr]">
+    <div>
+      <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1"><div><strong className="display-title block text-4xl tabular-nums">{brlCompact(f.destinedAmount)}</strong><span className="text-sm text-muted-foreground">destinados em planos de ação</span></div>{f.paidAmount !== null && <div><strong className="display-title block text-4xl tabular-nums">{brlCompact(f.paidAmount)}</strong><span className="text-sm text-muted-foreground">pagos/transferidos</span></div>}</div>
+      {paidRatio !== null && <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-muted" role="img" aria-label={`${story.paidShare} do valor destinado consta como pago/transferido`}><div className="h-full rounded-full" style={{ width: `${Math.max(1, paidRatio)}%`, background: 'var(--chart-1)' }}/></div>}
+    </div>
+    {top.length > 0 && <div><p className="text-sm font-bold text-muted-foreground">Maiores destinos</p><ol className="mt-2 divide-y rounded-xl border bg-card">{top.map(item => <li key={item.key} className="flex items-center justify-between gap-3 p-3 text-sm"><span className="min-w-0 truncate font-semibold" title={item.title}>{item.title}{item.uf ? ` · ${item.uf}` : ''}</span><span className="shrink-0 tabular-nums text-muted-foreground">{brlCompact(item.amount)}</span></li>)}</ol></div>}
+  </div>;
 }

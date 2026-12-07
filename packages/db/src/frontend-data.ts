@@ -25,7 +25,9 @@ export function publishedPersonElectoralProfile(db:DatabaseSync,personId:string)
   const patrimony=elections.filter(item=>item.assets.length&&item.assetVersionConflicts===0).map(item=>({year:item.candidacy.year,electionId:item.candidacy.electionId,office:item.candidacy.office,valueCents:item.assetTotalCents,assetCount:item.assets.length}));
   const changes=patrimony.slice(1).map((item,index)=>{const previous=patrimony[index]!;return{fromYear:previous.year,toYear:item.year,fromCents:previous.valueCents,toCents:item.valueCents,changeCents:item.valueCents-previous.valueCents,changeRate:previous.valueCents?item.valueCents/previous.valueCents-1:null,note:'Variação entre valores declarados em eleições distintas; não mede enriquecimento nem patrimônio atual.'}});
   const coverage:DataCoverage=elections.length?{availability:elections.some(item=>item.candidacy.availability!=='available')?'partial':'available',source:'tse',period:{from:String(elections[0]!.candidacy.year),to:String(elections.at(-1)!.candidacy.year),grain:'year'},batchId:[...new Set(elections.map(item=>item.coverage.election.batchId))].join(','),note:'Somente candidaturas com vínculo confirmado por múltiplas evidências.',sampleSize:elections.length}:{availability:'unavailable',source:'tse',period:{from:null,to:null,grain:'unknown'},batchId:null,note:'Nenhuma candidatura com vínculo confirmado nos lotes eleitorais ativos.',sampleSize:0};
-  return{coverage,elections:[...elections].reverse(),patrimony,changes};
+  // `territorialVotes` só existe no backend Postgres (`postgres-elections.ts`) — mantido aqui como campo
+  // vazio só para o contrato de tipo do componente (`electoral-profile.tsx`) continuar batendo com os dois.
+  return{coverage,elections:[...elections].reverse(),patrimony,changes,territorialVotes:[] as {year:number;uf:string;totalVotes:number;municipalityCount:number;municipalities:{ibge7:number|null;name:string|null;votes:number}[]}[]};
 }
 
 export function publishedCabinetProfile(db:DatabaseSync,source:Source,externalId:string){
