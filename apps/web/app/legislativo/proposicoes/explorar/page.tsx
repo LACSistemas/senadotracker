@@ -95,7 +95,7 @@ export default async function ExplorePage({ searchParams }: { searchParams: Prom
                 {accessory && item.principalProposal
                   ? <div className="mt-2 text-sm"><span className="font-semibold">Sobre {item.principalProposal.label}</span>{item.principalProposal.summary ? <p className="mt-1 line-clamp-2 text-muted-foreground">{item.principalProposal.summary}</p> : null}<Link className="focus-ring mt-2 inline-block font-bold text-primary underline" href={detailHref(item.proposal.source, item.proposal.principalProposalId)}>Ver matéria principal →</Link></div>
                   : <p className="mt-3 leading-7">{item.proposal.summary ?? 'Ementa não publicada.'}</p>}
-                {!accessory ? <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground"><span>Autoria: {item.authors.slice(0, 2).map((a: any) => a.name).join(', ') || 'não publicada'}</span>{item.themes[0] ? <span>Tema: {item.themes[0]}</span> : null}{item.proposal.status ? <span>Situação: {item.proposal.status}</span> : null}</div> : null}
+                {!accessory ? <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground"><span>Autoria: {item.authors.slice(0, 2).map((a: any) => a.name).join(', ') || 'não publicada'}</span>{item.themes[0] ? <span>Tema: {item.themes[0].label}</span> : null}{item.proposal.status ? <span>Situação: {item.proposal.status}</span> : null}</div> : null}
               </article>;
             })}</div>
             : <div className="mt-6"><EmptyState title="Nenhuma correspondência encontrada" description="Remova filtros, busque o termo na ementa ou volte à descoberta. Temas só aparecem quando publicados na cobertura disponível." /></div>}

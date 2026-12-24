@@ -6,7 +6,11 @@ import { ufs, type DataCoverage, type Source } from '@senadotracker/domain';
 import type { HousePanorama as HousePanoramaData } from '@senadotracker/db';
 import { legislativeOverview, voteMatchDataset, houseMetricSummary, type LegislativeOverviewSort } from '@/lib/data';
 import { getStateLegislativeNumbers, type StateLegislativeNumbers } from '@/lib/state-legislative-numbers';
+import { getStateCongressSnapshot, type StateCongressSnapshot } from '@/lib/state-congress-snapshot';
+import type { PartyComposition } from '@/lib/hemicycle';
 import { VoteMatch, type VoteMatchDataset } from '@/components/legislative/vote-match';
+import { PartyHemicycle, type HemicycleLabels } from '@/components/party-hemicycle';
+import { DonutChart, CompactTrend } from '@/components/charts';
 import { OfficialPortrait } from '@/components/app-image';
 import { SearchBar, FilterBar } from '@/components/data-controls';
 import { DataTable, type DataColumn } from '@/components/data-table';
@@ -63,7 +67,7 @@ export default async function LegislativePage({ searchParams }: { searchParams: 
   // Hero: mapa coroplético de custo total mediano por UF — Casa segue o filtro `casa` já existente na
   // página; sem filtro, usa a Câmara (8 a 70 deputados por UF, mais variação que os 3 senadores fixos).
   const mapHouse: Source = source ?? 'camara';
-  const [voteMatchSenado, voteMatchCamara, metricSummary] = await Promise.all([voteMatchDataset('senado'), voteMatchDataset('camara'), houseMetricSummary(mapHouse)]);
+  const [voteMatchSenado, voteMatchCamara, metricSummary, congressStateSnapshot] = await Promise.all([voteMatchDataset('senado'), voteMatchDataset('camara'), houseMetricSummary(mapHouse), memo('legislativo:congresso-assembleias', getStateCongressSnapshot, 2 * 60_000)]);
   const voteMatchDatasets: Record<'senado' | 'camara', VoteMatchDataset | null> = {
     senado: voteMatchSenado.status === 'available' ? voteMatchSenado.data : null,
     camara: voteMatchCamara.status === 'available' ? voteMatchCamara.data : null,
@@ -108,6 +112,50 @@ export default async function LegislativePage({ searchParams }: { searchParams: 
     { id: 'proposicoes', label: 'Proposições apresentadas', icon: FileText, value: int.format(totalProposals), sub: `Senado ${years.senado} + Câmara ${years.camara}` },
     { id: 'partidos', label: 'Partidos representados', icon: BarChart3, value: int.format(facets.parties.length), sub: 'Senado + Câmara, cadastro ativo' },
   ];
+  // "O Congresso em ação" (pedido do usuário): hemiciclo + faixas de participação (Assembleias não têm votação
+  // nominal coletada, então o card do meio vira "proposições por status") + proposições por mês. Toggle próprio
+  // (`congresso`), independente do filtro `casa` que já governa hero/tabela/comparador.
+  type CongressView = 'senado' | 'camara' | 'assembleias';
+  const congressRequested = scalar(params.congresso);
+  const congressView: CongressView = congressRequested === 'senado' || congressRequested === 'assembleias' ? congressRequested : 'camara';
+  const congressUrl = (view: CongressView) => { const query = new URLSearchParams(); Object.entries(selected).forEach(([key, value]) => { if (value) query.set(key, value); }); if (view !== 'camara') query.set('congresso', view); return `/legislativo?${query}#congresso-em-acao`; };
+  interface CongressCard { composition: PartyComposition; hemicycleLabels: HemicycleLabels; donutTitle: string; donutData: { label: string; value: number }[]; donutCoverage: DataCoverage; donutCenterValue?: string; donutCenterLabel?: string; lineTitle: string; lineData: { label: string; value: number }[]; lineCoverage: DataCoverage; }
+  const HOUSE_HEMICYCLE_LABELS: Record<'senado' | 'camara', HemicycleLabels> = {
+    senado: { noun: 'senadores', one: 'um senador', partyHrefTemplate: '/legislativo/partidos/{party}' },
+    camara: { noun: 'deputados federais', one: 'um deputado federal', partyHrefTemplate: '/legislativo/partidos/{party}' },
+  };
+  function houseCongressCard(houseSource: 'senado' | 'camara'): CongressCard {
+    const houseData: any = panoramas[houseSource];
+    const label = houseSource === 'senado' ? 'Senado' : 'Câmara';
+    const buckets: Array<{ label: string; count: number }> = houseData.participationBuckets ?? [];
+    const bucketTotal = buckets.reduce((sum, b) => sum + b.count, 0);
+    const monthly: Array<{ month: string; n: number }> = houseData.proposalsByMonth ?? [];
+    return {
+      composition: houseData.composition, hemicycleLabels: HOUSE_HEMICYCLE_LABELS[houseSource],
+      donutTitle: `Participação em votações nominais — ${label}`,
+      donutData: buckets.map(b => ({ label: b.label, value: b.count })),
+      donutCoverage: { availability: bucketTotal ? 'available' : 'unavailable', source: houseSource, period: { from: `${years[houseSource]}-01-01`, to: `${years[houseSource]}-12-31`, grain: 'year' }, batchId: null, note: 'Faixas de participação individual em votações nominais plenárias, entre parlamentares com ao menos um voto nominal registrado; ausência de cobertura não vira zero.', sampleSize: bucketTotal },
+      donutCenterValue: ratio(houseData.participation.meanRatio), donutCenterLabel: 'participação média',
+      lineTitle: `Proposições apresentadas por mês — ${label}`,
+      lineData: monthly.map(m => ({ label: monthLabel(m.month), value: m.n })),
+      lineCoverage: { availability: monthly.length ? 'available' : 'unavailable', source: houseSource, period: { from: `${years[houseSource]}-01-01`, to: `${years[houseSource]}-12-31`, grain: 'month' }, batchId: null, note: 'Proposições com autoria vinculada ao cadastro em exercício, excluindo pareceres e relatórios — mesmo universo de "Proposições apresentadas" em "O Congresso em 5 números".', sampleSize: monthly.reduce((sum, m) => sum + m.n, 0) },
+    };
+  }
+  function stateCongressCard(snapshot: StateCongressSnapshot): CongressCard {
+    const statusTotal = snapshot.statusBreakdown.reduce((sum, s) => sum + s.count, 0);
+    return {
+      composition: snapshot.composition, hemicycleLabels: { noun: 'parlamentares estaduais e distritais', one: 'um parlamentar estadual ou distrital', partyHrefTemplate: '/legislativo/parlamentares?nivel=STATE_DEPUTY&partido={party}' },
+      donutTitle: 'Proposições por status — Assembleias Legislativas',
+      donutData: snapshot.statusBreakdown.map(s => ({ label: s.label, value: s.count })),
+      donutCoverage: { availability: statusTotal ? 'partial' : 'unavailable', source: 'multiple', period: { from: null, to: null, grain: 'snapshot' }, batchId: null, note: 'Sem votação nominal coletada nas 27 Assembleias — mostra o status de tramitação em vez de participação. O vocabulário de status varia por Casa; "Status não informado" é a maior fatia porque boa parte das Casas não publica esse campo de forma utilizável.', sampleSize: statusTotal },
+      donutCenterValue: int.format(statusTotal), donutCenterLabel: 'proposições',
+      lineTitle: 'Proposições apresentadas por mês — Assembleias Legislativas',
+      lineData: snapshot.proposalsByMonth.map(m => ({ label: monthLabel(m.month), value: m.n })),
+      lineCoverage: { availability: snapshot.proposalsByMonth.length ? 'partial' : 'unavailable', source: 'multiple', period: { from: null, to: null, grain: 'month' }, batchId: null, note: `Soma das 27 Assembleias Legislativas, ano predominante (${snapshot.year ?? '—'}) entre as proposições publicadas por Casa.`, sampleSize: snapshot.proposalsByMonth.reduce((sum, m) => sum + m.n, 0) },
+    };
+  }
+  const congress = congressView === 'assembleias' ? stateCongressCard(congressStateSnapshot) : houseCongressCard(congressView);
+
   const mixedCoverage: DataCoverage = { availability: 'available', source: 'multiple', period: { from: null, to: null, grain: 'snapshot' }, batchId: null, note: 'Cadastro ativo; cada métrica conserva período e cobertura próprios.', sampleSize: result.items.length };
   type Item = (typeof result.items)[number];
   const sortableHeader=(label:string,key:'uf'|'party'|'cost'|'presence',align:'left'|'right'='left')=>{const active=sort?.startsWith(`${key}_`),next:LegislativeOverviewSort=active&&sort?.endsWith('_asc')?`${key}_desc`:`${key}_asc`,Icon=!active?ArrowUpDown:sort?.endsWith('_asc')?ArrowUp:ArrowDown;return <Link prefetch={false} href={pageUrl({...selected,ordenacao:next},1,'explore-dados')} className={cn('focus-ring inline-flex items-center gap-1.5 rounded-md font-bold hover:text-primary',align==='right'&&'justify-end')} aria-label={`${label}: ${active&&sort?.endsWith('_asc')?'ordem crescente; mudar para decrescente':active?'ordem decrescente; mudar para crescente':'ordenar em ordem crescente'}`} aria-current={active?'true':undefined}>{label}<Icon size={14}/></Link>};
@@ -217,6 +265,21 @@ export default async function LegislativePage({ searchParams }: { searchParams: 
         </div>
       </div></section>
 
+      <section id="congresso-em-acao" className="scroll-mt-20 page-shell py-10">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <SectionTitle title="O Congresso em ação" subtitle="Composição partidária, participação em votações e proposições apresentadas — Senado, Câmara ou as 27 Assembleias Legislativas juntas." />
+          <div className="flex rounded-xl bg-muted p-1">
+            {([['senado', 'Senado'], ['camara', 'Câmara'], ['assembleias', 'Assembleias Legislativas']] as const).map(([view, label]) => (
+              <Link key={view} href={congressUrl(view)} className={cn('rounded-lg px-4 py-2 text-sm font-bold', congressView === view ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground')}>{label}</Link>
+            ))}
+          </div>
+        </div>
+        <div className="mt-6 grid gap-6 lg:grid-cols-3">
+          <PartyHemicycle composition={congress.composition} labels={congress.hemicycleLabels} legendLimit={8} />
+          <DonutChart title={congress.donutTitle} data={congress.donutData} coverage={congress.donutCoverage} centerValue={congress.donutCenterValue} centerLabel={congress.donutCenterLabel} />
+          <CompactTrend title={congress.lineTitle} data={congress.lineData} coverage={congress.lineCoverage} area />
+        </div>
+      </section>
 
       <section id="como-voto" className="scroll-mt-20 page-shell py-10">
         <SectionTitle title="Qual parlamentar vota como você?" subtitle="Responda a votações nominais reais do Senado ou da Câmara e descubra com quais parlamentares você mais — e menos — concorda, a partir do voto de verdade de cada um." />

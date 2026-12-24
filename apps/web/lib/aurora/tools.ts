@@ -1,0 +1,664 @@
+import type OpenAI from 'openai';
+import { searchAll, normalizeQuery } from '@/lib/search';
+import { profile, comparisonDashboard, personComparisonSetup, rankings, expenseCategoryTotals, comparisonYears } from '@/lib/data';
+import { GLOSSARIO, type TermoChave } from '@/lib/glossario';
+import { loadIndicatorRanking, loadIndicatorSearch, loadStates } from '@/lib/exec-territory';
+import { MAP_METRICS } from '@/lib/territory-map-metrics';
+import { loadIdebRanking, loadSaebRanking, loadSchoolCountRanking, loadFlowBrasil } from './territory';
+import { searchKnowledge } from './knowledge';
+import type { AuroraUsage } from './pricing';
+
+const MAX_DEPTH = 6;
+// Achado real rodando contra a API: "overview" de um parlamentar ativo tem VÁRIOS arrays grandes
+// (despesas por ano, proposições, eleições...) -- um cap de 20 itens POR array ainda somou ~23.000
+// tokens de prompt num perfil só (contrato pensado pra renderizar página, não pra caber num
+// contexto de LLM). Por isso o corte de verdade é um orçamento de caracteres no JSON final, não só
+// o cap por array: se o resultado "generoso" (20 itens/array) estourar o orçamento, cai pro cap
+// "estrito" (3 itens/array); se ainda estourar, corta a string mesmo, nunca manda o bruto.
+const CHAR_BUDGET = 6000;
+
+// Só os indicadores do mapa territorial (territory-map-metrics.ts) que têm "code" -- "populacao" não
+// é um indicador de exec_ind_def, é outra tabela. Reaproveita o mesmo registro do produto em vez de
+// manter uma lista paralela que pode divergir.
+const INDICADOR_TERRITORIAL_METRICAS = Object.keys(MAP_METRICS).filter((key) => MAP_METRICS[key]!.code);
+
+function truncateForModel(value: unknown, maxArrayItems: number, depth = 0): unknown {
+  if (depth > MAX_DEPTH) return '[profundidade máxima atingida]';
+  if (Array.isArray(value)) {
+    const items = value.slice(0, maxArrayItems).map((item) => truncateForModel(item, maxArrayItems, depth + 1));
+    return value.length > maxArrayItems ? [...items, `… e mais ${value.length - maxArrayItems} itens (omitidos)`] : items;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) out[key] = truncateForModel(val, maxArrayItems, depth + 1);
+    return out;
+  }
+  return value;
+}
+
+/** Orçamento de caracteres em camadas (20 itens/array -> 3 -> corte bruto da string). Centralizado
+ * aqui, não em cada tool, pra nenhuma chamada nova esquecer o limite. */
+function boundedJson(value: unknown): string {
+  const lenient = JSON.stringify(truncateForModel(value, 20));
+  if (lenient.length <= CHAR_BUDGET) return lenient;
+  const strict = JSON.stringify(truncateForModel(value, 3));
+  if (strict.length <= CHAR_BUDGET) return strict;
+  return `${strict.slice(0, CHAR_BUDGET)}… (resultado cortado por tamanho, use uma seção mais específica)`;
+}
+
+export const AURORA_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'buscar_entidade',
+      description: 'Resolve um nome livre de pessoa, partido, estado, município ou tribunal para o identificador e a URL canônica da página no Cívica. Use sempre antes de buscar dados de uma entidade específica.',
+      parameters: {
+        type: 'object',
+        properties: { nome: { type: 'string', description: 'Nome ou trecho do nome buscado pelo usuário.' } },
+        required: ['nome'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'perfil_parlamentar',
+      description: 'Busca dados concretos (custos, votos/atuação ou carreira) de um deputado federal ou senador -- só chame se a pergunta pedir um número ou fato que buscar_entidade não tem (nome, partido, UF e link já vêm de buscar_entidade; não chame esta de novo só por causa disso). "source" e "externalId" vêm do resultado de buscar_entidade (id no formato "camara:123" ou "senado:456" — use só a parte numérica em externalId).',
+      parameters: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', enum: ['camara', 'senado'] },
+          externalId: { type: 'string', description: 'Identificador numérico da pessoa, sem o prefixo da fonte.' },
+          secao: { type: 'string', enum: ['overview', 'costs', 'activity', 'career'], description: 'Seção do perfil. Use "overview" por padrão; só peça outra se a pergunta exigir.' },
+        },
+        required: ['source', 'externalId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'explicar_termo',
+      description: 'Explica um termo/jargão do Cívica (ex: cota, subsídio, participação, relatoria, patrimônio) com a definição oficial usada no site.',
+      parameters: {
+        type: 'object',
+        properties: { termo: { type: 'string', description: 'Só a palavra-chave (ex: "cota", "relatoria"), não a pergunta inteira.' } },
+        required: ['termo'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'comparar_parlamentares',
+      description: 'Compara 2 a 4 deputados ou senadores da MESMA casa lado a lado: custos, presença/participação em votações, proposições e relatorias, num ano. "ids" são os externalId numéricos (do resultado de buscar_entidade, só a parte numérica do id "camara:123"/"senado:456"), todos da mesma casa.',
+      parameters: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', enum: ['camara', 'senado'] },
+          ids: { type: 'array', items: { type: 'string' }, description: '2 a 4 externalIds numéricos, todos da mesma casa de "source".' },
+          ano: { type: 'number', description: 'Ano da comparação. Se omitido, usa o ano mais recente disponível pra essa casa.' },
+        },
+        required: ['source', 'ids'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ranking',
+      description: 'Lista quem está no topo (ou na base) de uma dimensão dentro de uma casa -- gasto de cota, proposições, relatorias ou faltas -- com filtro opcional de UF/partido. Não tente montar um ranking chamando perfil_parlamentar várias vezes; use esta tool.',
+      parameters: {
+        type: 'object',
+        properties: {
+          casa: { type: 'string', enum: ['camara', 'senado'] },
+          dimensao: {
+            type: 'string',
+            enum: ['expense_desc', 'expense_asc', 'proposals_desc', 'absences_desc', 'rapporteurships_desc'],
+            description: 'expense_desc = maior gasto de cota; expense_asc = menor gasto de cota; proposals_desc = mais proposições; absences_desc = maior proporção de faltas; rapporteurships_desc = mais relatorias.',
+          },
+          uf: { type: 'string', description: 'Sigla de UF pra filtrar (opcional).' },
+          partido: { type: 'string', description: 'Sigla de partido pra filtrar (opcional).' },
+          ano: { type: 'number', description: 'Ano da dimensão de gasto/proposições/relatorias/faltas. Se omitido, usa o ano mais recente disponível -- sempre diga o ano retornado na resposta, nunca assuma que é o mesmo ano perguntado.' },
+          limite: { type: 'number', description: 'Quantos nomes retornar. Padrão 10, máximo 20.' },
+        },
+        required: ['casa', 'dimensao'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'gastos_por_categoria',
+      description: 'Total gasto pela cota parlamentar (CEAPS no Senado, CEAP na Câmara) de uma casa inteira num ano, somado por categoria OFICIAL de despesa (ex.: "Locomoção, hospedagem, alimentação, combustíveis e lubrificantes", "Divulgação da atividade parlamentar"). As categorias oficiais não têm granularidade de "auxílio-moradia", "auxílio-paletó" nem separam refeição/transporte individualmente -- se o usuário pedir uma dessas rubricas específicas, explique que a cota não é dividida assim e mostre as categorias reais em vez de só recusar.',
+      parameters: {
+        type: 'object',
+        properties: {
+          casa: { type: 'string', enum: ['camara', 'senado'] },
+          ano: { type: 'number', description: 'Se omitido, usa o ano mais recente disponível.' },
+        },
+        required: ['casa'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'indicador_territorial',
+      description: 'Lista estados ou municípios ordenados por um indicador territorial (saúde, segurança, renda, saneamento) -- os mesmos indicadores do mapa/Atlas Vivo. AVISO: o Cívica, por decisão editorial, não publica ranking nacional pra praticamente nenhum desses indicadores (fontes/cobertura diferem entre territórios) -- a tool pode devolver "ranqueavel: false" com o motivo; nesse caso, explique isso ao usuário em vez de inventar uma lista.',
+      parameters: {
+        type: 'object',
+        properties: {
+          metrica: { type: 'string', enum: INDICADOR_TERRITORIAL_METRICAS, description: 'Qual indicador: homicidios (taxa de homicídio doloso), leitos (leitos hospitalares/1000 hab.), mortalidade (mortalidade infantil), renda (renda domiciliar per capita mediana), saneamento (% com esgotamento adequado).' },
+          nivel: { type: 'string', enum: ['estado', 'municipio'] },
+          uf: { type: 'string', description: 'Sigla de UF. Obrigatório quando nivel=municipio (ranking de município é sempre dentro de uma UF).' },
+          limite: { type: 'number', description: 'Quantos nomes retornar. Padrão 10, máximo 50.' },
+          ordem: { type: 'string', enum: ['maior', 'menor'], description: 'maior = valores mais altos primeiro (padrão); menor = valores mais baixos primeiro.' },
+        },
+        required: ['metrica', 'nivel'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ranking_ideb',
+      description: 'Lista estados ou municípios ordenados pela nota do Ideb numa etapa/rede/ano -- ao contrário de indicador_territorial, este ranking É publicável (Ideb/Saeb são tratados pelo Cívica como notas comparáveis entre territórios).',
+      parameters: {
+        type: 'object',
+        properties: {
+          nivel: { type: 'string', enum: ['estado', 'municipio'] },
+          etapa: { type: 'string', enum: ['anos_iniciais', 'anos_finais', 'ensino_medio'], description: 'anos_iniciais = 1º-5º ano; anos_finais = 6º-9º ano.' },
+          rede: { type: 'string', enum: ['todas', 'publica', 'municipal', 'estadual'], description: 'Rede de ensino. Padrão "todas".' },
+          ano: { type: 'number', description: 'Se omitido, usa o ano mais recente disponível.' },
+          uf: { type: 'string', description: 'Sigla de UF pra restringir municípios a um estado. Só vale com nivel=municipio; omitido = municípios do Brasil inteiro.' },
+          limite: { type: 'number', description: 'Quantos nomes retornar. Padrão 10, máximo 50.' },
+          ordem: { type: 'string', enum: ['maior', 'menor'], description: 'maior = melhores notas primeiro (padrão); menor = piores primeiro.' },
+        },
+        required: ['nivel', 'etapa'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'buscar_indicador',
+      description: 'Busca por palavra-chave no catálogo COMPLETO de indicadores territoriais do Cívica (saúde, segurança, bem-estar -- 666 indicadores, bem mais do que os 6 cobertos por indicador_territorial). Use quando a pergunta for sobre um indicador que não está na lista de indicador_territorial (ex.: mortes no trânsito, atendimento pré-hospitalar, qualquer indicador de saúde/segurança/bem-estar fora de homicídio/leitos/mortalidade infantil/renda/saneamento) -- ANTES de dizer que o Cívica não tem o dado. Devolve os indicadores que combinam com a busca (pode vir vazio, aí sim não existe); se "uf" for passado, também traz o valor daquele estado pro indicador encontrado. Mesma regra de indicador_territorial: quase nenhum indicador tem ranking nacional permitido ("ranqueavel": false) -- não ranqueie mesmo tendo o valor de vários estados, a menos que "ranqueavel" venha true.',
+      parameters: {
+        type: 'object',
+        properties: {
+          termo: { type: 'string', description: 'Palavra-chave a buscar no nome do indicador (ex.: "trânsito", "hospital", "saneamento").' },
+          uf: { type: 'string', description: 'Sigla de UF, se quiser o valor de um estado específico pro indicador encontrado (opcional).' },
+        },
+        required: ['termo'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ranking_saeb',
+      description: 'Lista estados ou municípios ordenados pela nota média do Saeb numa disciplina/série/rede/ano -- igual a ranking_ideb, mas pra nota do Saeb (não confundir: Saeb é só a prova; Ideb combina a nota do Saeb com o fluxo escolar). Nunca use ranking_ideb pra responder uma pergunta sobre Saeb, nem vice-versa.',
+      parameters: {
+        type: 'object',
+        properties: {
+          nivel: { type: 'string', enum: ['estado', 'municipio'] },
+          materia: { type: 'string', enum: ['matematica', 'lingua_portuguesa'] },
+          serie: { type: 'string', enum: ['5_ano', '9_ano', 'ensino_medio'], description: '5_ano e 9_ano são do ensino fundamental.' },
+          rede: { type: 'string', enum: ['todas', 'publica', 'municipal', 'estadual'], description: 'Rede de ensino. Padrão "todas".' },
+          ano: { type: 'number', description: 'Se omitido, usa o ano mais recente disponível.' },
+          uf: { type: 'string', description: 'Sigla de UF pra restringir municípios a um estado. Só vale com nivel=municipio; omitido = municípios do Brasil inteiro.' },
+          limite: { type: 'number', description: 'Quantos nomes retornar. Padrão 10, máximo 50.' },
+          ordem: { type: 'string', enum: ['maior', 'menor'], description: 'maior = melhores notas primeiro (padrão); menor = piores primeiro.' },
+        },
+        required: ['nivel', 'materia', 'serie'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ranking_escolas',
+      description: 'Lista os estados ordenados pelo número de escolas (contagem do Censo Escolar) numa rede/ano. Contagem, não taxa -- sempre comparável entre estados.',
+      parameters: {
+        type: 'object',
+        properties: {
+          rede: { type: 'string', enum: ['todas', 'publica', 'federal', 'estadual', 'municipal', 'privada'], description: 'Padrão "publica" (federal+estadual+municipal).' },
+          ano: { type: 'number', description: 'Se omitido, usa o ano mais recente disponível.' },
+          limite: { type: 'number', description: 'Quantos estados retornar. Padrão 10, máximo 27.' },
+          ordem: { type: 'string', enum: ['maior', 'menor'], description: 'maior = mais escolas primeiro (padrão); menor = menos escolas primeiro.' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fato_educacao_brasil',
+      description: 'O número oficial do Brasil inteiro (não uma média calculada aqui, é o dado que o INEP já publica agregado nacionalmente) pra uma taxa de fluxo escolar numa etapa. Use pra "qual a média/taxa do Brasil de X" quando X for abandono, reprovação, aprovação ou distorção idade-série -- não serve pra Ideb/Saeb (esses têm sua própria tool de ranking, sem fato nacional avulso).',
+      parameters: {
+        type: 'object',
+        properties: {
+          medida: { type: 'string', enum: ['abandono', 'reprovacao', 'aprovacao', 'distorcao'] },
+          etapa: { type: 'string', enum: ['fundamental', 'anos_iniciais', 'anos_finais', 'ensino_medio'] },
+          ano: { type: 'number', description: 'Se omitido, usa o ano mais recente disponível.' },
+        },
+        required: ['medida', 'etapa'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'buscar_conhecimento',
+      description: 'Busca por semelhança na metodologia, nas fichas de fontes oficiais e nos textos institucionais do Cívica -- não serve pra dado de parlamentar específico (pra isso use perfil_parlamentar). Use para "como o Cívica calcula/coleta X", "de onde vem Y" ou perguntas sobre o próprio produto.',
+      parameters: {
+        type: 'object',
+        properties: { pergunta: { type: 'string', description: 'A pergunta ou tópico de metodologia/fonte buscado.' } },
+        required: ['pergunta'],
+      },
+    },
+  },
+];
+
+async function toolBuscarEntidade(args: Record<string, unknown>): Promise<unknown> {
+  const nome = String(args.nome ?? '').trim();
+  if (!nome) return { erro: 'nome_obrigatorio' };
+  const resultados = await searchAll(nome);
+  return { resultados };
+}
+
+async function toolPerfilParlamentar(args: Record<string, unknown>): Promise<unknown> {
+  const source = args.source === 'senado' ? 'senado' : args.source === 'camara' ? 'camara' : null;
+  const externalId = String(args.externalId ?? '').trim();
+  if (!source || !/^\d+$/.test(externalId)) return { erro: 'parametros_invalidos' };
+  const secao = (['overview', 'costs', 'activity', 'career'] as const).includes(args.secao as never) ? (args.secao as 'overview' | 'costs' | 'activity' | 'career') : 'overview';
+  const resultado = await profile(source, externalId, secao);
+  const root = source === 'camara' ? 'deputados' : 'senadores';
+  return { href: `/legislativo/${root}/${externalId}`, resultado };
+}
+
+function toolExplicarTermo(args: Record<string, unknown>): unknown {
+  const bruto = String(args.termo ?? '').trim();
+  if (!bruto) return { erro: 'termo_obrigatorio' };
+  const direto = GLOSSARIO[bruto as TermoChave];
+  if (direto) return { termo: direto };
+  // Achado real testando ao vivo: o modelo às vezes manda a pergunta inteira ("relatoria no
+  // Cívica"), não só a palavra -- um `includes` de string inteira não acha nada aí. Por palavra (≥3
+  // letras, qualquer direção) cobre isso e também singular/plural ("relatoria" acha "Relatorias").
+  const tokensOf = (s: string) => normalizeQuery(s).split(/\s+/).filter((w) => w.length >= 3);
+  const consultaTokens = tokensOf(bruto);
+  const achado = Object.values(GLOSSARIO).find((t) => {
+    const candidateTokens = [...tokensOf(t.curto), ...tokensOf(t.termo)];
+    return consultaTokens.some((q) => candidateTokens.some((c) => c.includes(q) || q.includes(c)));
+  });
+  if (achado) return { termo: achado };
+  return { erro: 'termo_nao_encontrado', termos_disponiveis: Object.values(GLOSSARIO).map((t) => t.curto) };
+}
+
+async function toolCompararParlamentares(args: Record<string, unknown>): Promise<unknown> {
+  const source = args.source === 'senado' ? 'senado' : args.source === 'camara' ? 'camara' : null;
+  if (!source) return { erro: 'source_invalido' };
+  const idsRaw = Array.isArray(args.ids) ? args.ids : [];
+  const ids = [...new Set(idsRaw.map((x) => String(x).trim()).filter((x) => /^\d+$/.test(x)))];
+  if (ids.length < 2 || ids.length > 4) return { erro: 'precisa_de_2_a_4_ids_numericos' };
+
+  let ano = Number.isInteger(args.ano) ? (args.ano as number) : null;
+  if (!ano) {
+    const setup = await personComparisonSetup(source);
+    ano = setup.status === 'available' ? (setup.data.years[0] ?? null) : null;
+    if (!ano) return { erro: 'ano_indisponivel_para_essa_casa' };
+  }
+
+  const resultado = await comparisonDashboard(source, ano, ids);
+  if (resultado.status !== 'available') return { erro: 'comparacao_indisponivel' };
+  const { people, expenses, costs, cabinet, benchmarks, coverage } = resultado.data;
+  const root = source === 'camara' ? 'deputados' : 'senadores';
+  // Achado real testando ao vivo: a primeira versão repassava "profile" inteiro por pessoa (o mesmo
+  // contrato enriquecido de página, com um array "events" de histórico de carreira) -- grande o
+  // bastante pra estourar o orçamento de caracteres e cortar fora, na truncagem, os números de
+  // participação/produção que a pergunta realmente precisava. O modelo então tentou de novo com
+  // outro argumento e chamou perfil_parlamentar atrás do mesmo dado, estourando o limite de 4 idas
+  // e vindas sem nunca fechar a resposta. Agora só os campos que interessam pra comparação,
+  // achatados, com href incluído (mesma lição do "ranking" abaixo: nunca forçar o modelo a buscar
+  // o link à parte quando a tool já sabe o externalId e a casa).
+  const pessoas = people.map((p) => ({
+    externalId: p.profile.externalId,
+    nome: p.profile.name,
+    partido: p.profile.party,
+    uf: p.profile.uf,
+    href: `/legislativo/${root}/${p.profile.externalId}`,
+    participacao: p.participation,
+    producao: p.production,
+  }));
+  return { ano, pessoas, gastos: expenses.map(({ months, ...rest }) => rest), custos: costs, gabinete: cabinet, referencia: benchmarks, cobertura: coverage };
+}
+
+function rankingUnidade(dimension: string): 'reais' | 'proporcao' | 'contagem' {
+  if (dimension.startsWith('expense')) return 'reais';
+  if (dimension === 'absences_desc') return 'proporcao';
+  return 'contagem';
+}
+
+const RANKING_DIMENSOES = ['expense_desc', 'expense_asc', 'proposals_desc', 'absences_desc', 'rapporteurships_desc'] as const;
+
+async function toolRanking(args: Record<string, unknown>): Promise<unknown> {
+  const casa = args.casa === 'senado' ? 'senado' : args.casa === 'camara' ? 'camara' : null;
+  if (!casa) return { erro: 'casa_invalida' };
+  const dimensao = (RANKING_DIMENSOES as readonly string[]).includes(args.dimensao as string)
+    ? (args.dimensao as (typeof RANKING_DIMENSOES)[number])
+    : 'expense_desc';
+  const pageSize = Math.min(Math.max(Math.trunc(Number(args.limite)) || 10, 1), 20);
+  const query: Record<string, unknown> = { source: casa, dimension: dimensao, page: 1, pageSize };
+  if (typeof args.uf === 'string' && args.uf.trim()) query.uf = args.uf.trim().toUpperCase();
+  if (typeof args.partido === 'string' && args.partido.trim()) query.party = args.partido.trim().toUpperCase();
+  // Achado real testando ao vivo: "ranking" não tinha "ano", então uma conversa inteira sobre 2025
+  // virava, sem aviso nenhum pro usuário notar de propósito, um ranking de 2026 (o ano mais recente
+  // default de "rankings()", que sempre aceitou "year" -- só não estava sendo repassado aqui).
+  if (Number.isInteger(args.ano)) query.year = args.ano;
+
+  const resultado = await rankings(query);
+  if (resultado.status !== 'available') return { erro: 'ranking_indisponivel' };
+  const { dimension, year, total, items, availableYears } = resultado.data;
+  const unidade = rankingUnidade(dimension);
+  const root = casa === 'camara' ? 'deputados' : 'senadores';
+  // Valor cru vem em centavos pra dimensão de gasto -- convertido aqui pra reais, senão o modelo
+  // trata centavo como se fosse real.
+  //
+  // Achado real testando ao vivo: a primeira versão não incluía "href" -- o modelo então chamava
+  // buscar_entidade UMA VEZ PRA CADA pessoa do ranking só pra pegar o link, estourando o limite de
+  // 4 idas e vindas (MAX_TOOL_ROUNDS) antes de conseguir fechar a resposta. A tool já sabe o
+  // externalId e a casa, não tem razão nenhuma pra forçar o modelo a redescobrir o link à parte.
+  return {
+    dimensao: dimension,
+    unidade,
+    ano: year,
+    anos_disponiveis: availableYears,
+    total,
+    itens: items.map((item) => ({
+      posicao: item.rank,
+      externalId: item.externalId,
+      nome: item.profile.name,
+      partido: item.profile.party,
+      uf: item.profile.uf,
+      href: `/legislativo/${root}/${item.externalId}`,
+      valor: unidade === 'reais' ? Math.round(item.value) / 100 : item.value,
+    })),
+  };
+}
+
+async function toolGastosPorCategoria(args: Record<string, unknown>): Promise<unknown> {
+  const casa = args.casa === 'senado' ? 'senado' : args.casa === 'camara' ? 'camara' : null;
+  if (!casa) return { erro: 'casa_invalida' };
+  let ano = Number.isInteger(args.ano) ? (args.ano as number) : undefined;
+  if (!ano) {
+    const anosResultado = await comparisonYears(casa);
+    ano = anosResultado.status === 'available' ? (anosResultado.data as number[])[0] : undefined;
+    if (!ano) return { erro: 'ano_indisponivel_para_essa_casa' };
+  }
+  const resultado = await expenseCategoryTotals(casa, ano);
+  if (resultado.status !== 'available' || !resultado.data) return { erro: 'sem_despesa_publicada_para_esse_ano' };
+  const { totalCents, categories } = resultado.data as { totalCents: number; categories: Array<{ category: string; valueCents: number; records: number; share: number | null }> };
+  return {
+    casa,
+    ano,
+    total_reais: Math.round(totalCents) / 100,
+    categorias: categories.map((c) => ({ categoria: c.category, valor_reais: Math.round(c.valueCents) / 100, registros: c.records, participacao: c.share })),
+  };
+}
+
+async function ufCodeOf(sigla: unknown): Promise<number | undefined> {
+  if (typeof sigla !== 'string' || !sigla.trim()) return undefined;
+  const estados = await loadStates();
+  return estados.find((e) => e.uf.toUpperCase() === sigla.trim().toUpperCase())?.ufCode;
+}
+
+async function toolIndicadorTerritorial(args: Record<string, unknown>): Promise<unknown> {
+  const metrica = MAP_METRICS[String(args.metrica ?? '')];
+  if (!metrica?.code) return { erro: 'metrica_invalida' };
+  const nivel = args.nivel === 'municipio' ? 'municipio' : args.nivel === 'estado' ? 'estado' : null;
+  if (!nivel) return { erro: 'nivel_invalido' };
+
+  let ufCode: number | undefined;
+  if (args.uf !== undefined) {
+    ufCode = await ufCodeOf(args.uf);
+    if (!ufCode) return { erro: 'uf_invalida' };
+  }
+  if (nivel === 'municipio' && !ufCode) return { erro: 'uf_obrigatoria_para_ranking_de_municipio' };
+
+  const limite = Math.min(Math.max(Math.trunc(Number(args.limite)) || 10, 1), 50);
+  const ordem = args.ordem === 'menor' ? 'asc' : 'desc';
+  const resultado = await loadIndicatorRanking({ code: metrica.code, kind: nivel === 'estado' ? 3 : 4, ufCode, limit: limite, order: ordem });
+  if (!resultado) return { erro: 'indicador_nao_encontrado' };
+
+  // Achado real investigando (não um bug ao vivo desta vez, mas uma decisão editorial do próprio
+  // produto): hoje NENHUM indicador de exec_ind_def tem `ranking_allowed = true` -- map-table.tsx já
+  // ordena por nome, não por valor, por essa razão. Respeitar isso aqui em vez de montar uma lista
+  // ordenada mesmo assim é o que transforma um "não tenho esse dado" (falso -- o dado existe) numa
+  // explicação correta (o Cívica decide não comparar por causa de fonte/cobertura divergente).
+  if (!resultado.rankingAllowed) {
+    return {
+      ranqueavel: false,
+      indicador: resultado.label,
+      motivo: 'O Cívica não publica ranking nacional para este indicador: comparar diretamente exigiria mesma fonte, cobertura e metodologia entre todos os territórios, o que nem sempre é o caso. O valor de cada território isolado continua disponível na página dele (use buscar_entidade pra achar o link).',
+    };
+  }
+  const root = nivel === 'estado' ? 'estados' : 'municipios';
+  return {
+    indicador: resultado.label,
+    unidade: resultado.unit,
+    itens: resultado.rows.map((r, i) => ({
+      posicao: i + 1,
+      nome: r.name,
+      uf: r.uf,
+      periodo: r.periodStart,
+      valor: r.value,
+      href: nivel === 'estado' ? `/${root}/${r.uf}` : `/${root}/${r.ibge7}`,
+    })),
+  };
+}
+
+async function toolBuscarIndicador(args: Record<string, unknown>): Promise<unknown> {
+  const termo = String(args.termo ?? '').trim();
+  if (!termo) return { erro: 'termo_obrigatorio' };
+  let ufCode: number | undefined;
+  let uf: string | undefined;
+  if (args.uf !== undefined) {
+    ufCode = await ufCodeOf(args.uf);
+    if (!ufCode) return { erro: 'uf_invalida' };
+    uf = String(args.uf).trim().toUpperCase();
+  }
+  // Estado: entity_id == uf_code neste schema (ver read.ts/listStates) -- dá pra passar ufCode direto
+  // como entityId pro `searchIndicatorValue`, sem resolver de novo.
+  const achados = await loadIndicatorSearch({ term: termo, entityId: ufCode, limit: 5 });
+  if (!achados.length) return { encontrados: 0 };
+  return {
+    encontrados: achados.length,
+    indicadores: achados.map((a) => ({
+      indicador: a.label,
+      unidade: a.unit,
+      ranqueavel: a.rankingAllowed,
+      ...(uf ? { uf, valor: a.value, periodo: a.periodStart } : {}),
+      aviso: a.rankingAllowed ? undefined : 'O Cívica não publica ranking nacional para este indicador (fonte/cobertura/metodologia podem divergir entre territórios).',
+    })),
+  };
+}
+
+const IDEB_STAGE_OF: Record<string, number> = { anos_iniciais: 1, anos_finais: 2, ensino_medio: 3 };
+const IDEB_REDE_OF: Record<string, number> = { todas: 0, publica: 5, municipal: 3, estadual: 2 };
+
+async function toolRankingIdeb(args: Record<string, unknown>): Promise<unknown> {
+  const nivel = args.nivel === 'municipio' ? 'municipio' : args.nivel === 'estado' ? 'estado' : null;
+  if (!nivel) return { erro: 'nivel_invalido' };
+  const stage = IDEB_STAGE_OF[String(args.etapa ?? '')];
+  if (!stage) return { erro: 'etapa_invalida' };
+  // "todas as redes" (dep=0) só existe agregado em nível nacional/regional/UF -- município nunca tem essa
+  // linha (confirmado na base: dep=0 não aparece em nenhum ano pra kind=4). Por isso o padrão de município,
+  // sem rede explícita, é "rede pública", a mesma lógica de "comparar só na mesma rede" de `education/bench.ts`.
+  const redeArg = typeof args.rede === 'string' ? args.rede : nivel === 'municipio' ? 'publica' : 'todas';
+  const dep = IDEB_REDE_OF[redeArg] ?? 0;
+
+  let ufCode: number | undefined;
+  if (nivel === 'municipio' && args.uf !== undefined) {
+    ufCode = await ufCodeOf(args.uf);
+    if (!ufCode) return { erro: 'uf_invalida' };
+  }
+
+  const ano = Number.isInteger(args.ano) ? (args.ano as number) : undefined;
+  const limite = Math.min(Math.max(Math.trunc(Number(args.limite)) || 10, 1), 50);
+  const ordem = args.ordem === 'menor' ? 'asc' : 'desc';
+  const resultado = await loadIdebRanking({ scope: nivel === 'estado' ? 'uf' : 'municipio', ufCode, year: ano, stage, dep, limit: limite, order: ordem });
+  if (!resultado) return { erro: 'sem_dado_para_esses_parametros' };
+
+  const root = nivel === 'estado' ? 'estados' : 'municipios';
+  return {
+    ano: resultado.year,
+    etapa: args.etapa,
+    rede: redeArg,
+    itens: resultado.rows.map((r, i) => ({
+      posicao: i + 1,
+      nome: r.name,
+      uf: r.uf,
+      nota: r.value,
+      href: nivel === 'estado' ? `/${root}/${r.uf}/educacao` : `/${root}/${r.ibge7}/educacao`,
+    })),
+  };
+}
+
+const SAEB_MATERIA_OF: Record<string, number> = { matematica: 2, lingua_portuguesa: 1 };
+const SAEB_SERIE_OF: Record<string, number> = { '5_ano': 5, '9_ano': 9, ensino_medio: 14 };
+
+async function toolRankingSaeb(args: Record<string, unknown>): Promise<unknown> {
+  const nivel = args.nivel === 'municipio' ? 'municipio' : args.nivel === 'estado' ? 'estado' : null;
+  if (!nivel) return { erro: 'nivel_invalido' };
+  const subj = SAEB_MATERIA_OF[String(args.materia ?? '')];
+  if (!subj) return { erro: 'materia_invalida' };
+  const grade = SAEB_SERIE_OF[String(args.serie ?? '')];
+  if (!grade) return { erro: 'serie_invalida' };
+  // Diferente do Ideb: Saeb tem linha "todas as redes" (dep=0) também em nível de município
+  // (confirmado na base), então não precisa do mesmo ajuste de padrão que ranking_ideb faz.
+  const redeArg = typeof args.rede === 'string' ? args.rede : 'todas';
+  const dep = IDEB_REDE_OF[redeArg] ?? 0;
+
+  let ufCode: number | undefined;
+  if (nivel === 'municipio' && args.uf !== undefined) {
+    ufCode = await ufCodeOf(args.uf);
+    if (!ufCode) return { erro: 'uf_invalida' };
+  }
+
+  const ano = Number.isInteger(args.ano) ? (args.ano as number) : undefined;
+  const limite = Math.min(Math.max(Math.trunc(Number(args.limite)) || 10, 1), 50);
+  const ordem = args.ordem === 'menor' ? 'asc' : 'desc';
+  const resultado = await loadSaebRanking({ scope: nivel === 'estado' ? 'uf' : 'municipio', ufCode, year: ano, subj, grade, dep, limit: limite, order: ordem });
+  if (!resultado) return { erro: 'sem_dado_para_esses_parametros' };
+
+  const root = nivel === 'estado' ? 'estados' : 'municipios';
+  return {
+    ano: resultado.year,
+    materia: args.materia,
+    serie: args.serie,
+    rede: redeArg,
+    itens: resultado.rows.map((r, i) => ({
+      posicao: i + 1,
+      nome: r.name,
+      uf: r.uf,
+      nota: r.value,
+      href: nivel === 'estado' ? `/${root}/${r.uf}/educacao` : `/${root}/${r.ibge7}/educacao`,
+    })),
+  };
+}
+
+// Dependência administrativa CRUA do Censo Escolar (ver `schoolCountRanking` em `educacao-oferta-read.ts`)
+// -- NÃO é a mesma convenção de `IDEB_REDE_OF` acima, por isso fica num mapa à parte.
+const ESCOLA_REDE_OF: Record<string, number[]> = { todas: [1, 2, 3, 4], publica: [1, 2, 3], federal: [1], estadual: [2], municipal: [3], privada: [4] };
+
+async function toolRankingEscolas(args: Record<string, unknown>): Promise<unknown> {
+  const redeArg = typeof args.rede === 'string' ? args.rede : 'publica';
+  const deps = ESCOLA_REDE_OF[redeArg];
+  if (!deps) return { erro: 'rede_invalida' };
+  const ano = Number.isInteger(args.ano) ? (args.ano as number) : undefined;
+  const limite = Math.min(Math.max(Math.trunc(Number(args.limite)) || 10, 1), 27);
+  const ordem = args.ordem === 'menor' ? 'asc' : 'desc';
+  const resultado = await loadSchoolCountRanking({ year: ano, deps, limit: limite, order: ordem });
+  if (!resultado) return { erro: 'sem_dado_para_esses_parametros' };
+  return {
+    ano: resultado.year,
+    rede: redeArg,
+    itens: resultado.rows.map((r, i) => ({ posicao: i + 1, nome: r.name, uf: r.uf, escolas: r.schools, href: `/estados/${r.uf}/educacao` })),
+  };
+}
+
+const FLOW_MEDIDA_OF: Record<string, string> = { abandono: 'ab', reprovacao: 'rp', aprovacao: 'ap', distorcao: 'td' };
+const FLOW_ETAPA_OF: Record<string, string> = { fundamental: 'fun', anos_iniciais: 'ai', anos_finais: 'af', ensino_medio: 'med' };
+
+async function toolFatoEducacaoBrasil(args: Record<string, unknown>): Promise<unknown> {
+  const medida = FLOW_MEDIDA_OF[String(args.medida ?? '')];
+  if (!medida) return { erro: 'medida_invalida' };
+  const etapa = FLOW_ETAPA_OF[String(args.etapa ?? '')];
+  if (!etapa) return { erro: 'etapa_invalida' };
+  const ano = Number.isInteger(args.ano) ? (args.ano as number) : undefined;
+  const resultado = await loadFlowBrasil({ col: `${medida}_${etapa}`, year: ano });
+  if (!resultado) return { erro: 'sem_dado_para_esses_parametros' };
+  return { ano: resultado.year, medida: args.medida, etapa: args.etapa, valor_percentual: resultado.value };
+}
+
+async function toolBuscarConhecimento(args: Record<string, unknown>): Promise<{ data: unknown; usage: AuroraUsage[] }> {
+  const pergunta = String(args.pergunta ?? '').trim();
+  if (!pergunta) return { data: { erro: 'pergunta_obrigatoria' }, usage: [] };
+  const { hits, usage } = await searchKnowledge(pergunta);
+  return {
+    data: { resultados: hits.map((h) => ({ fonte: h.sourcePath, href: h.href, trecho: h.content, relevancia: Math.round(h.score * 100) / 100 })) },
+    usage,
+  };
+}
+
+export interface ToolExecutionResult { content: string; usage: AuroraUsage[] }
+
+/** Nunca deixa o modelo rodar SQL ou chamar função arbitrária: só os casos abaixo existem. Qualquer
+ * erro (dado indisponível, argumento ruim) vira um objeto de erro pro modelo explicar ao usuário,
+ * nunca uma exceção que derruba a resposta inteira. */
+export async function runAuroraTool(name: string, rawArgs: string): Promise<ToolExecutionResult> {
+  let args: Record<string, unknown>;
+  try {
+    args = rawArgs ? (JSON.parse(rawArgs) as Record<string, unknown>) : {};
+  } catch {
+    return { content: JSON.stringify({ erro: 'argumentos_invalidos' }), usage: [] };
+  }
+  try {
+    switch (name) {
+      case 'buscar_entidade':
+        return { content: boundedJson(await toolBuscarEntidade(args)), usage: [] };
+      case 'perfil_parlamentar':
+        return { content: boundedJson(await toolPerfilParlamentar(args)), usage: [] };
+      case 'explicar_termo':
+        return { content: boundedJson(toolExplicarTermo(args)), usage: [] };
+      case 'comparar_parlamentares':
+        return { content: boundedJson(await toolCompararParlamentares(args)), usage: [] };
+      case 'ranking':
+        return { content: boundedJson(await toolRanking(args)), usage: [] };
+      case 'gastos_por_categoria':
+        return { content: boundedJson(await toolGastosPorCategoria(args)), usage: [] };
+      case 'indicador_territorial':
+        return { content: boundedJson(await toolIndicadorTerritorial(args)), usage: [] };
+      case 'buscar_indicador':
+        return { content: boundedJson(await toolBuscarIndicador(args)), usage: [] };
+      case 'ranking_ideb':
+        return { content: boundedJson(await toolRankingIdeb(args)), usage: [] };
+      case 'ranking_saeb':
+        return { content: boundedJson(await toolRankingSaeb(args)), usage: [] };
+      case 'ranking_escolas':
+        return { content: boundedJson(await toolRankingEscolas(args)), usage: [] };
+      case 'fato_educacao_brasil':
+        return { content: boundedJson(await toolFatoEducacaoBrasil(args)), usage: [] };
+      case 'buscar_conhecimento': {
+        const { data, usage } = await toolBuscarConhecimento(args);
+        return { content: boundedJson(data), usage };
+      }
+      default:
+        return { content: JSON.stringify({ erro: 'ferramenta_desconhecida' }), usage: [] };
+    }
+  } catch (error) {
+    return { content: JSON.stringify({ erro: 'falha_interna', detalhe: error instanceof Error ? error.message : 'desconhecido' }), usage: [] };
+  }
+}

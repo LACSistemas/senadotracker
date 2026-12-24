@@ -2,7 +2,9 @@ import { webPostgresPool } from '@/lib/postgres-pool';
 import { loadStates, findMunicipalities } from '@/lib/exec-territory';
 import { loadJudiciaryTribunalDirectory } from '@/lib/judiciary';
 
-export interface SearchHit{kind:'pessoa'|'partido'|'estado'|'municipio'|'tribunal';id:string;title:string;subtitle:string;href:string;photoUrl:string|null}
+// 'acao' nunca é produzido por searchAll — só existe pro GlobalSearch (cliente) montar ações locais
+// (ex. digitar "comparar" abre o comparador) com o mesmo formato de hit, sem precisar de outro tipo.
+export interface SearchHit{kind:'pessoa'|'partido'|'estado'|'municipio'|'tribunal'|'acao';id:string;title:string;subtitle:string;href:string;photoUrl:string|null}
 
 // Mesmo critério de `search_name` das listas: minúsculas, sem acento.
 export const normalizeQuery=(q:string)=>q.normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/\s+/g,' ').trim();

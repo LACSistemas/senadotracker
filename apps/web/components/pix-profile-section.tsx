@@ -21,7 +21,7 @@ function Block({ title, description, children }: { title: string; description?: 
  * Roteiro: quanto destinou → quanto foi pago → para onde → para quê → custeio × investimento → evolução → emendas e planos concretos.
  * Todos os números vêm de `parliamentarianPixSummary` (somente autoria revisada); nada aqui decide identidade.
  */
-const emendasPixHeader = { number: 5, id: 'emendas-pix', title: 'Emendas Pix', description: 'Veja quanto o parlamentar destinou por transferências especiais, para onde os recursos foram e quanto já foi pago.' } as const;
+const emendasPixHeader = { number: 6, id: 'emendas-pix', title: 'Emendas Pix', description: 'Veja quanto o parlamentar destinou por transferências especiais, para onde os recursos foram e quanto já foi pago.' } as const;
 export function PixProfileSection({ data, root, page = 1, votePage = 1 }: { data: PixProfileData; root: string; page?: number; votePage?: number }) {
   if (data.status === 'unavailable') return <NumberedSection {...emendasPixHeader}><EmptyState title="Emendas Pix indisponíveis no momento" description="Não foi possível consultar a coleta publicada. O restante do perfil não é afetado."/></NumberedSection>;
   if (data.status === 'empty') { const copy = PIX_EMPTY_COPY[data.reason]; return <NumberedSection {...emendasPixHeader}><EmptyState title={copy.title} description={copy.description}/></NumberedSection>; }

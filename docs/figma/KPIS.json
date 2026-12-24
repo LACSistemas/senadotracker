@@ -1,0 +1,26 @@
+{
+  "updatedAt": "sessao-atual",
+  "routesIdentified": 89,
+  "distinctTemplatesEstimated": 34,
+  "templatesCaptured": 6,
+  "tabSetsIdentified": 2,
+  "tabsCaptured": 0,
+  "interactiveStatesIdentified": 6,
+  "interactiveStatesCaptured": 0,
+  "coverage": {
+    "desktop": { "captured": 6, "total": 34 },
+    "tablet": { "captured": 0, "total": 34 },
+    "mobile": { "captured": 1, "total": 34 }
+  },
+  "capturesWithErrors": [],
+  "visualDiscrepancies": [
+    {
+      "capture": "home-mobile",
+      "issue": "Largura real do frame ~504px em vez de 390px (quirk do viewport headless Chrome)."
+    }
+  ],
+  "editabilityLimitations": [],
+  "pendingBlockers": [
+    "/admin/** requer credencial de teste não disponível nesta sessão"
+  ]
+}

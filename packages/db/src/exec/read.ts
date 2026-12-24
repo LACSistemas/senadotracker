@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import { sha256 } from './publication.ts';
+import { FLAG } from './indicator-defs.ts';
 
 /**
  * Camada de leitura das páginas territoriais (estados e municípios). Somente SELECT; uma consulta pequena por seção,
@@ -45,6 +46,11 @@ export async function listMunicipalities(q: Q, ufCode: number): Promise<Municipa
     WHERE m.kind = 4 AND m.uf_code = $1 ORDER BY m.name`, [ufCode]);
   return r.rows.map(x => ({ entityId: Number(x.entity_id), name: String(x.name), population: num(x.value) }));
 }
+/** ibge7 → entity_id dos municípios de uma UF. Usado para cruzar bases externas (ex.: TSE) que só carregam o código IBGE, nunca o surrogate interno. */
+export async function listMunicipalityIbgeMap(q: Q, ufCode: number): Promise<Map<number, number>> {
+  const r = await q.query(`SELECT entity_id, ibge7 FROM civica_exec.exec_entity WHERE kind = 4 AND uf_code = $1`, [ufCode]);
+  return new Map(r.rows.map(x => [Number(x.ibge7), Number(x.entity_id)]));
+}
 export async function searchMunicipalities(q: Q, o: { term?: string; ufCode?: number; limit?: number; offset?: number }): Promise<{ total: number; rows: Array<MunicipalityRow & { uf: string }> }> {
   const where: string[] = ['m.kind = 4']; const vals: unknown[] = [];
   if (o.ufCode) { vals.push(o.ufCode); where.push(`m.uf_code = $${vals.length}`); }
@@ -78,6 +84,59 @@ export async function getMapValues(q: Q, ufCode: number, code: string): Promise<
 }
 
 export interface PublicationCoverage { datasetId: number; label: string; firstCompetence: number; lastCompetence: number; slices: number; stage: number; activatedAt: string }
+const BAD_RATE_FLAGS = FLAG.smallN | FLAG.suppressed | FLAG.noDenominator;
+export interface IndicatorRankRow { entityId: number; name: string; uf: string | null; ibge7: number; value: number; periodStart: string }
+export interface IndicatorRanking { rows: IndicatorRankRow[]; rankingAllowed: boolean; label: string; unit: string }
+/**
+ * Ranking nacional (ou dentro de uma UF) de um indicador já publicado em `exec_ind_def` -- mesmo
+ * código usado nos mapas territoriais (ver `territory-map-metrics.ts`). SEMPRE devolve
+ * `rankingAllowed`: a própria definição do indicador já decide quais são comparáveis entre
+ * territórios (ver `map-table.tsx`, que por isso ordena por nome, não por valor, pra nenhum
+ * indicador do mapa ter `ranking_allowed` marcado); quem chama esta função deve recusar o ranking
+ * quando `rankingAllowed` vier falso, em vez de montar uma lista ordenada mesmo assim. Exclui as
+ * mesmas linhas que os benchmarks de saúde/segurança excluem (amostra pequena, dado suprimido, sem
+ * denominador -- `BAD_RATE_FLAGS`, igual a `security-bench.ts`).
+ */
+export async function getIndicatorRanking(q: Q, o: { code: string; kind: 3 | 4; ufCode?: number | undefined; limit?: number | undefined; order?: 'asc' | 'desc' | undefined }): Promise<IndicatorRanking | null> {
+  const def = (await q.query(`SELECT indicator_id, label, unit, ranking_allowed FROM civica_exec.exec_ind_def WHERE code = $1`, [o.code])).rows[0];
+  if (!def) return null;
+  const order = o.order === 'asc' ? 'ASC' : 'DESC';
+  const params: unknown[] = [def.indicator_id, o.kind, BAD_RATE_FLAGS];
+  let ufFilter = '';
+  if (o.ufCode) { params.push(o.ufCode); ufFilter = `AND e.uf_code = $${params.length}`; }
+  params.push(Math.min(Math.max(o.limit ?? 10, 1), 50));
+  const r = await q.query(`
+    SELECT e.entity_id, e.name, e.uf, e.ibge7, l.value, l.period_start
+    FROM civica_exec.exec_ind_latest l JOIN civica_exec.exec_entity e ON e.entity_id = l.entity_id AND e.kind = $2
+    WHERE l.indicator_id = $1 AND l.value IS NOT NULL AND (l.flags & $3) = 0 ${ufFilter}
+    ORDER BY l.value ${order} LIMIT $${params.length}`, params);
+  return {
+    rows: r.rows.map(x => ({ entityId: Number(x.entity_id), name: String(x.name), uf: (x.uf as string | null) ?? null, ibge7: Number(x.ibge7), value: num(x.value)!, periodStart: iso(x.period_start)! })),
+    rankingAllowed: Boolean(def.ranking_allowed), label: String(def.label), unit: String(def.unit),
+  };
+}
+
+export interface IndicatorMatch { code: string; label: string; unit: string; domain: number; rankingAllowed: boolean; value: number | null; periodStart: string | null }
+/**
+ * Busca por palavra (não exige o código exato) no catálogo INTEIRO de `exec_ind_def` (666 definições,
+ * saúde/segurança/bem-estar) -- generaliza `getIndicatorRanking`/`indicador_territorial` (presos aos 6
+ * indicadores curados do mapa, `territory-map-metrics.ts`) pra qualquer indicador que o Cívica já tenha
+ * publicado mas que não esteja nessa lista curta (ex.: "mortes no trânsito" tem indicador de verdade,
+ * só não está no mapa). Quando `entityId` vem, também traz o valor mais recente daquele território pro
+ * indicador encontrado -- sem entidade, só devolve a definição (label/unidade/`rankingAllowed`), pra
+ * confirmar que o indicador existe mesmo sem apontar pra nenhum território específico ainda.
+ */
+export async function searchIndicatorValue(q: Q, o: { term: string; entityId?: number | undefined; limit?: number | undefined }): Promise<IndicatorMatch[]> {
+  const limit = Math.min(Math.max(o.limit ?? 5, 1), 10);
+  const r = await q.query(`
+    SELECT d.code, d.label, d.unit, d.domain, d.ranking_allowed, l.value, l.period_start
+    FROM civica_exec.exec_ind_def d
+    LEFT JOIN civica_exec.exec_ind_latest l ON l.indicator_id = d.indicator_id AND l.entity_id = $2
+    WHERE unaccent(lower(d.label)) LIKE '%' || unaccent(lower($1)) || '%'
+    ORDER BY (l.value IS NOT NULL) DESC, d.sort_order LIMIT $3`, [o.term, o.entityId ?? null, limit]);
+  return r.rows.map(x => ({ code: String(x.code), label: String(x.label), unit: String(x.unit), domain: Number(x.domain), rankingAllowed: Boolean(x.ranking_allowed), value: num(x.value), periodStart: x.period_start ? iso(x.period_start) : null }));
+}
+
 export async function getCoverage(q: Q, ufCode: number): Promise<PublicationCoverage[]> {
   const r = await q.query(`SELECT p.dataset_id, rc.label, min(p.competence)::int first, max(p.competence)::int last, count(*)::int n, max(p.stage)::int stage, max(p.activated_at) at
     FROM civica_exec.exec_publication p LEFT JOIN civica_exec.exec_ref_code rc ON rc.domain = 0 AND rc.code = p.dataset_id::text

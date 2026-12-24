@@ -12,6 +12,21 @@ export interface HousePanorama {
   participation: { distributionRatio: Distribution; meanRatio: number | null; coverage: DataCoverage };
   activity: { proposals: number | null; rapporteurships: number | null; laws: number | null; coverage: DataCoverage };
   cabinet: { staffDistribution: Distribution; officeDistribution: Distribution; coverage: DataCoverage };
+  /** Opcionais: só o caminho Postgres (`legislativeOverview`, seção "O Congresso em ação" de /legislativo)
+      os preenche com dado real; o contrato legado em `web-legacy-contract.ts` existe só pro formato do tipo. */
+  composition?: { total: number; parties: { party: string; seats: number }[] };
+  participationBuckets?: { id: string; label: string; count: number }[];
+  proposalsByMonth?: { month: string; n: number }[];
+}
+
+/** Faixas de participação individual em votações nominais — "X% votaram 100% das vezes, Y% de 95 a 99%...".
+    Mutuamente exclusivas, maior faixa primeiro. Compartilhado entre o contrato Postgres e o legado (ambos
+    bucketizam a mesma forma de valor: proporção de votos registrados, 0–1). */
+export const PARTICIPATION_BUCKETS = [{ id: 'p100', label: '100%', min: 1 }, { id: 'p95', label: '95–99%', min: .95 }, { id: 'p90', label: '90–94%', min: .90 }, { id: 'p75', label: '75–89%', min: .75 }, { id: 'below75', label: 'Abaixo de 75%', min: 0 }] as const;
+export function bucketParticipation(values: number[]): { id: string; label: string; count: number }[] {
+  const counts = new Map<string, number>(PARTICIPATION_BUCKETS.map(b => [b.id, 0]));
+  for (const v of values) { const bucket = PARTICIPATION_BUCKETS.find(b => v >= b.min)!; counts.set(bucket.id, counts.get(bucket.id)! + 1); }
+  return PARTICIPATION_BUCKETS.map(b => ({ id: b.id, label: b.label, count: counts.get(b.id)! }));
 }
 
 export interface HouseTopicDistribution {year:number;total:number;classified:number;leading:{label:string;count:number;share:number}|null;least:{label:string;count:number;share:number}|null;items:{label:string;count:number;share:number}[];coverage:DataCoverage}

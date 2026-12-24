@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { DataCoverage } from '@senadotracker/domain';
+import { HoverPrefetchLink } from '@/components/hover-prefetch-link';
 import { listStateLegislators } from '@/lib/state-product';
 import { getStateHouseStory } from '@/lib/state-house-story';
 import { stateHouseName } from '@/components/state-profile-ui';
@@ -45,11 +46,11 @@ export default async function StateHousePage({ house, searchParams }: { house: s
   };
 
   const columns: DataColumn<Row>[] = [
-    { key: 'person', header: 'Parlamentar', render: row => <div className="flex items-center gap-3"><div className="relative size-10 shrink-0 overflow-hidden rounded-full bg-muted"><OfficialPortrait src={row.photoUrl} name={row.name} sizes="40px" /></div><Link prefetch={false} href={profileHref(row.id)} className="font-bold text-primary underline-offset-2 hover:underline">{row.name}</Link></div> },
+    { key: 'person', header: 'Parlamentar', render: row => <div className="flex items-center gap-3"><div className="relative size-10 shrink-0 overflow-hidden rounded-full bg-muted"><OfficialPortrait src={row.photoUrl} name={row.name} sizes="40px" /></div><HoverPrefetchLink href={profileHref(row.id)} className="font-bold text-primary underline-offset-2 hover:underline">{row.name}</HoverPrefetchLink></div> },
     { key: 'party', header: 'Partido', render: row => row.party ? <span className="inline-flex items-center gap-2"><PartyLogo party={row.party} size={24} />{row.party}</span> : <span className="text-muted-foreground">Não informado</span> },
     ...(proposalsBy ? [{ key: 'proposals', header: `Proposições ${story.proposals?.year ?? ''}`.trim(), align: 'right' as const, render: (row: Row) => <span className="tabular-nums">{row.proposals === null ? '—' : count(row.proposals)}</span> }] : []),
     ...(spendBy ? [{ key: 'spend', header: 'Gasto publicado', align: 'right' as const, render: (row: Row) => <span className="tabular-nums">{row.spendCents === null ? '—' : brl(row.spendCents)}</span> }] : []),
-    { key: 'profile', header: 'Perfil', align: 'right', render: row => <Link prefetch={false} href={profileHref(row.id)} className="inline-flex rounded-full border px-3 py-1.5 text-sm font-bold text-primary hover:bg-primary/5">Ver perfil →</Link> },
+    { key: 'profile', header: 'Perfil', align: 'right', render: row => <HoverPrefetchLink href={profileHref(row.id)} className="inline-flex rounded-full border px-3 py-1.5 text-sm font-bold text-primary hover:bg-primary/5">Ver perfil →</HoverPrefetchLink> },
   ];
   const sortOptions = (Object.keys(SORTS) as SortKey[]).filter(key => key === 'nome' || (key === 'proposicoes' && proposalsBy) || (key === 'gasto' && spendBy));
 

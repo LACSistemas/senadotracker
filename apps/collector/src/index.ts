@@ -44,7 +44,7 @@ const isHouseOperations=args[0]==='collect-house-operations'&&['senado','camara'
 const postgresHouseSource=option('--source')??(args[0]==='collect-house-operations-pg'?args[1]:undefined);
 const postgresHouseYear=option('--year')??(args[0]==='collect-house-operations-pg'?args[2]:undefined);
 const isPostgresHouseOperations=args[0]==='collect-house-operations-pg'&&['senado','camara','all'].includes(postgresHouseSource??'')&&/^20\d{2}$/.test(postgresHouseYear??'');
-const isPostgresCollectorCommand = isSenadoPresented || isCamaraPresented || isCamaraPrincipals || isStateCoverage || isCollect || isActivity || isExpense || isElection || isComplement || isPropositionEnrichment || isThemes || isVotes || isPresence || isSenateAgenda || isCamaraAgenda || isHouseOperations || isPostgresHouseOperations || isCamaraPropositions || isCamaraMovements || isSenateProcesses || isSenateCabinetCosts || args[0] === 'refresh-proposition-operational' || ['rebuild-supplier-aggregates','collect-institutional-suppliers','sync-institutional-suppliers'].includes(institutionalOptions?.command ?? '');
+const isPostgresCollectorCommand = isSenadoPresented || isCamaraPresented || isCamaraPrincipals || isStateCoverage || isCollect || isActivity || isExpense || isElection || isComplement || isPropositionEnrichment || isThemes || isVotes || isPresence || isSenateAgenda || isCamaraAgenda || isHouseOperations || isPostgresHouseOperations || isCamaraPropositions || isCamaraMovements || isSenateProcesses || isSenateCabinetCosts || isCamaraStaff || isCamaraBudget || isSenateStaff || isPriceIndex || args[0] === 'refresh-proposition-operational' || ['rebuild-supplier-aggregates','collect-institutional-suppliers','sync-institutional-suppliers','collect-chamber-procurement','collect-senate-procurement','collect-chamber-contract-details','collect-senate-contract-details','collect-pncp-enrichment','collect-chamber-financial-execution','collect-chamber-financial-year','collect-senate-financial-execution','collect-senate-financial-year'].includes(institutionalOptions?.command ?? '');
 if (isPostgresCollectorCommand) {
   if (isStateCoverage) {
     await import('../../../scripts/state-coverage-ro.ts');
@@ -62,6 +62,47 @@ if (isPostgresCollectorCommand) {
     const { resolveCamaraPrincipalsPostgres } = await import('./postgres-principal-resolver.ts');
     const scope = option('--scope') === 'all' ? 'all' : 'amendments';
     console.log(JSON.stringify(await resolveCamaraPrincipalsPostgres({ scope, maxDepth: Number(option('--max-depth')) || 10, concurrency: Number(option('--concurrency')) || 4, ...(Number(option('--limit')) ? { limit: Number(option('--limit')) } : {}), progress: message => console.error(message) }), null, 2));
+  } else if (isCamaraStaff) {
+    const { collectCamaraStaffPostgres } = await import('./postgres-cabinet-staff.ts');
+    console.log(JSON.stringify(await collectCamaraStaffPostgres({ ...(option('--file') ? { file: option('--file')! } : {}), progress: message => console.error(message) }), null, 2));
+  } else if (isCamaraBudget) {
+    const { collectCamaraBudgetsPostgres } = await import('./postgres-cabinet-staff.ts');
+    const ids = option('--ids')?.split(',').map(value => value.trim()).filter(Boolean);
+    console.log(JSON.stringify(await collectCamaraBudgetsPostgres({ year: Number(option('--year')), ...(ids?.length ? { ids } : {}), progress: message => console.error(message) }), null, 2));
+  } else if (isSenateStaff) {
+    const { collectSenateStaffPostgres } = await import('./postgres-cabinet-staff.ts');
+    const ids = option('--ids')?.split(',').map(value => value.trim()).filter(Boolean);
+    console.log(JSON.stringify(await collectSenateStaffPostgres({ year: Number(option('--year')), ...(ids?.length ? { ids } : {}), progress: message => console.error(message) }), null, 2));
+  } else if (isPriceIndex) {
+    const { collectPriceIndexPostgres } = await import('./postgres-price-index.ts');
+    console.log(JSON.stringify(await collectPriceIndexPostgres({ code: (option('--index') as 'ipca') ?? 'ipca', smoke: args.includes('--smoke') }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-chamber-procurement') {
+    const { collectChamberProcurementPostgres } = await import('./postgres-chamber-procurement.ts');
+    console.log(JSON.stringify(await collectChamberProcurementPostgres({ year: institutionalOptions.year, resume: institutionalOptions.resume, force: institutionalOptions.force, limit: institutionalOptions.limit, progress: message => console.error(message) }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-senate-procurement') {
+    const { collectSenateProcurementPostgres } = await import('./postgres-senate-procurement.ts');
+    console.log(JSON.stringify(await collectSenateProcurementPostgres({ year: institutionalOptions.year, resume: institutionalOptions.resume, force: institutionalOptions.force, limit: institutionalOptions.limit, progress: message => console.error(message) }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-chamber-contract-details') {
+    const { collectChamberContractDetailsPostgres } = await import('./postgres-chamber-contract-details.ts');
+    console.log(JSON.stringify(await collectChamberContractDetailsPostgres({ year: institutionalOptions.year, force: institutionalOptions.force, limit: institutionalOptions.limit, ...(institutionalOptions.ids.length ? { ids: institutionalOptions.ids } : {}), progress: message => console.error(message) }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-senate-contract-details') {
+    const { collectSenateContractDetailsPostgres } = await import('./postgres-senate-contract-details.ts');
+    console.log(JSON.stringify(await collectSenateContractDetailsPostgres({ force: institutionalOptions.force, limit: institutionalOptions.limit, ...(institutionalOptions.ids.length ? { ids: institutionalOptions.ids } : {}), progress: message => console.error(message) }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-pncp-enrichment') {
+    const { collectPncpEnrichmentPostgres } = await import('./postgres-pncp-enrichment.ts');
+    console.log(JSON.stringify(await collectPncpEnrichmentPostgres({ from: institutionalOptions.from, to: institutionalOptions.to, limit: institutionalOptions.limit, dryRun: institutionalOptions.dryRun, progress: message => console.error(message) }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-chamber-financial-execution') {
+    const { collectChamberFinancialExecutionPostgres } = await import('./postgres-chamber-financial.ts');
+    console.log(JSON.stringify(await collectChamberFinancialExecutionPostgres({ year: institutionalOptions.year, resume: institutionalOptions.resume, force: institutionalOptions.force, limit: institutionalOptions.limit, dryRun: institutionalOptions.dryRun, progress: message => console.error(message) }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-chamber-financial-year') {
+    const { collectChamberFinancialExecutionPostgres } = await import('./postgres-chamber-financial.ts');
+    console.log(JSON.stringify(await collectChamberFinancialExecutionPostgres({ financialYear: institutionalOptions.year, resume: institutionalOptions.resume, force: institutionalOptions.force, limit: institutionalOptions.limit, dryRun: institutionalOptions.dryRun, progress: message => console.error(message) }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-senate-financial-execution') {
+    const { collectSenateFinancialExecutionPostgres } = await import('./postgres-senate-financial-execution.ts');
+    console.log(JSON.stringify(await collectSenateFinancialExecutionPostgres({ year: institutionalOptions.year, force: institutionalOptions.force, limit: institutionalOptions.limit, dryRun: institutionalOptions.dryRun, ...(institutionalOptions.ids.length ? { ids: institutionalOptions.ids } : {}), progress: message => console.error(message) }), null, 2));
+  } else if (institutionalOptions?.command === 'collect-senate-financial-year') {
+    const { collectSenateFinancialYearPostgres } = await import('./postgres-senate-financial-year.ts');
+    console.log(JSON.stringify(await collectSenateFinancialYearPostgres({ year: institutionalOptions.year, resume: institutionalOptions.resume, force: institutionalOptions.force, limit: institutionalOptions.limit, dryRun: institutionalOptions.dryRun, ...(institutionalOptions.ids.length ? { ids: institutionalOptions.ids } : {}), progress: message => console.error(message) }), null, 2));
   } else {
   const { collectSourcePostgres, collectActivityPostgres, refreshPropositionOperationalComponentsPostgres, refreshPropositionEnrichmentPostgres, collectCommitteesPostgres, collectVotesPresencePostgres, collectExpensesPostgres, refreshSupplierDerivedPostgres, collectElectionsPostgres, collectInstitutionalSuppliersPostgres } = await import('./postgres-collector.ts');
   if (isSenateCabinetCosts) {

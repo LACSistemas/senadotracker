@@ -65,6 +65,28 @@ const groupsOf = (rows: Array<Record<string, unknown>>, key: 'dep' | 'loc', labe
   rows.map(r => ({ key: Number(r[key]), label: key === 'loc' && Number(r.loc) === 0 ? 'Não informada' : labels[Number(r[key])] ?? String(r[key]), escolas: Number(r.schools), matriculas: Number(r.mat_bas ?? 0), turmas: Number(r.tur_bas ?? 0), matPorTurma: ratio(n(r.mat_bas), n(r.tur_bas)) }));
 
 export async function publishedOfferYears(q: Q): Promise<number[]> { return (await q.query(`SELECT DISTINCT year FROM civica_exec.exec_edu_offer_cov ORDER BY year`)).rows.map(r => Number(r.year)); }
+
+export interface SchoolCountRankRow { ufCode: number; uf: string; name: string; schools: number }
+/**
+ * Ranking de UFs por número de escolas (Censo Escolar, `exec_edu_offer_agg`): contagem, não taxa -- sempre
+ * comparável entre territórios (ao contrário dos indicadores de `getIndicatorRanking`), então não passa
+ * por `ranking_allowed`. `deps` usa a dependência administrativa CRUA do Censo (1 Federal, 2 Estadual,
+ * 3 Municipal, 4 Privada -- ver `EDU_DEP` em `educacao-build.ts`), NÃO a convenção de `dep` do Ideb/Saeb
+ * (0 Todas/2 Estadual/3 Municipal/5 Pública): quem chama decide o grupo (ex.: pública = [1,2,3]).
+ */
+export async function schoolCountRanking(q: Q, o: { year?: number | undefined; deps: number[]; limit?: number | undefined; order?: 'asc' | 'desc' | undefined }): Promise<{ year: number; rows: SchoolCountRankRow[] } | null> {
+  const years = await publishedOfferYears(q); if (!years.length) return null;
+  const year = o.year ?? years.at(-1)!; if (!years.includes(year)) return null;
+  const order = o.order === 'asc' ? 'ASC' : 'DESC';
+  const limit = Math.min(Math.max(o.limit ?? 10, 1), 27);
+  const r = await q.query(`
+    SELECT e.entity_id, e.uf, e.name, sum(a.schools)::bigint AS schools
+    FROM civica_exec.exec_edu_offer_agg a JOIN civica_exec.exec_entity e ON e.kind = 3 AND e.entity_id = a.uf
+    WHERE a.year = $1 AND a.dep = ANY($2::smallint[])
+    GROUP BY e.entity_id, e.uf, e.name
+    ORDER BY schools ${order} LIMIT $3`, [year, o.deps, limit]);
+  return { year, rows: r.rows.map(x => ({ ufCode: Number(x.entity_id), uf: String(x.uf), name: String(x.name), schools: Number(x.schools) })) };
+}
 async function coverageOf(q: Q, ufCode: number | null): Promise<EducationOffer['coverage']> {
   const r = await q.query(`SELECT year, max(layout)::int layout, sum(rows_in)::int rows_in, sum(valid)::int valid, sum(rejected)::int rejected FROM civica_exec.exec_edu_offer_cov ${ufCode == null ? '' : 'WHERE uf = $1'} GROUP BY year ORDER BY year`, ufCode == null ? [] : [ufCode]);
   return r.rows.map(x => ({ year: Number(x.year), layout: Number(x.layout), rowsIn: Number(x.rows_in), valid: Number(x.valid), rejected: Number(x.rejected) }));

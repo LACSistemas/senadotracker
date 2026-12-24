@@ -9,6 +9,8 @@ import { FilaSimulator, type FilaTribunal } from '@/components/judiciary/fila-si
 import { mapMarkup } from '@/components/brazil-map-markup';
 import { paintStateMap, markupUfs, type StatePaint } from '@/components/state-map-paint';
 import { mapRamps, emptyFill, darkFrom } from '@/lib/scale';
+import { cn } from '@/lib/utils';
+import { AnimatedNumber } from '@/components/animated-number';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Judiciário · Cívica', description: 'A Justiça brasileira, além dos processos: demanda, acervo, tempo, estrutura, temas e tribunais, com fontes oficiais do CNJ.' };
@@ -80,11 +82,6 @@ export default async function JudiciaryPanoramaPage() {
   }
 
   const metrics = overview.data.metrics as Metric[];
-  const byId = new Map(metrics.map(m => [m.indicator_id, m]));
-  const newCases = (Number(byId.get('JN_CASES_NEW_G1')?.value ?? 0) + Number(byId.get('JN_CASES_NEW_G2')?.value ?? 0)) || null;
-  const disposed = byId.get('JN_DISPOSED');
-  const pending = byId.get('JN_CASES_PENDING');
-  const magistrates = byId.get('JN_ACTIVE_MAGISTRATES');
 
   const kpiCoverage = toChartCoverage('AVAILABLE', `CNJ Justiça em Números, edição 2026 · ano-base ${overview.data.year}`, { from: `${overview.data.year}-01-01`, to: `${overview.data.year}-12-31`, grain: 'year' });
 
@@ -101,24 +98,7 @@ export default async function JudiciaryPanoramaPage() {
   }));
   const seriesCoverage = toChartCoverage(series.availability, 'CNJ Justiça em Números · soma nacional anual, exclui tribunais de controle (CNJ)', { from: `${years[0] ?? ''}-01-01`, to: `${years.at(-1) ?? ''}-12-31`, grain: 'year' });
 
-  // Delta ano-a-ano real: últimos dois anos da própria série (nunca "vs. um ano fixo") — só quando os dois pontos existem.
-  const lastYear = years.at(-1), prevYear = years.at(-2);
-  const yoy = (curr: number | null, prev: number | null) => curr != null && prev != null && prev !== 0 ? `${pct.format(((curr - prev) / prev) * 100)}% vs ${prevYear}` : null;
-  const newCasesPrev = lastYear != null && prevYear != null ? (val('JN_CASES_NEW_G1', prevYear) ?? 0) + (val('JN_CASES_NEW_G2', prevYear) ?? 0) || null : null;
-  const disposedPrev = prevYear != null ? val('JN_DISPOSED', prevYear) : null;
-  const pendingPrev = prevYear != null ? val('JN_CASES_PENDING', prevYear) : null;
-
   const realThemes = (themes.data as any[]).filter(t => (t.status === 'AVAILABLE' || t.status === 'PARTIAL_COVERAGE') && t.indicatorCount > 0);
-
-  // Hero: prévia da "Justiça em movimento" — só os últimos 6 anos (não duplica a série completa 2009-2025
-  // da seção principal), com os valores mais recentes como números integrados ao gráfico, não em cards à parte.
-  const heroYears = years.slice(-6);
-  const heroMaxVal = Math.max(...heroYears.flatMap(y => [val('JN_CASES_NEW_G1', y) ?? 0, val('JN_DISPOSED', y) ?? 0]), 1);
-  const HERO_W = 480, HERO_H = 180, HERO_PAD_B = 20;
-  const heroX = (i: number) => (i * (HERO_W - 4)) / Math.max(1, heroYears.length - 1);
-  const heroY = (v: number) => HERO_H - HERO_PAD_B - (v / heroMaxVal) * (HERO_H - HERO_PAD_B - 8);
-  const heroNewPts = heroYears.map((y, i) => ({ x: heroX(i), y: heroY((val('JN_CASES_NEW_G1', y) ?? 0) + (val('JN_CASES_NEW_G2', y) ?? 0)), year: y }));
-  const heroDispPts = heroYears.map((y, i) => ({ x: heroX(i), y: heroY(Number(val('JN_DISPOSED', y) ?? 0)), year: y }));
 
   // Estrutura da Justiça: barras por ramo, usando a contagem REAL de tribunais já carregada (não os hints
   // hardcoded da versão anterior) — `judOverview.data.branches` já vem na mesma chamada que alimenta a página.
@@ -208,11 +188,11 @@ export default async function JudiciaryPanoramaPage() {
     return curr != null && prev != null && prev !== 0 ? `${pct.format(((curr - prev) / prev) * 100)}% vs ${expensePrevYear}` : null;
   };
   const expenseKpis = [
-    { id: 'JN_EXPENSE_TOTAL', label: 'Despesa total', href: '/judiciario/comparar?indicador=JN_EXPENSE_TOTAL' },
-    { id: 'JN_EXPENSE_MAGISTRATES', label: 'Despesa com magistrados', href: '/judiciario/comparar?indicador=JN_EXPENSE_MAGISTRATES' },
-    { id: 'JN_EXPENSE_SERVERS', label: 'Despesa com servidores', href: '/judiciario/comparar?indicador=JN_EXPENSE_SERVERS' },
-    { id: 'JN_EXPENSE_BENEFITS', label: 'Despesa com benefícios', href: '/judiciario/comparar?indicador=JN_EXPENSE_BENEFITS' },
-    { id: 'JN_REVENUE_TOTAL', label: 'Receita total', href: '/judiciario/comparar?indicador=JN_REVENUE_TOTAL' },
+    { id: 'JN_REVENUE_TOTAL', label: 'Receita total', href: '/judiciario/comparar?indicador=JN_REVENUE_TOTAL', tier: 'headline' as const },
+    { id: 'JN_EXPENSE_TOTAL', label: 'Despesa total', href: '/judiciario/comparar?indicador=JN_EXPENSE_TOTAL', tier: 'headline' as const },
+    { id: 'JN_EXPENSE_MAGISTRATES', label: 'Despesa com magistrados', href: '/judiciario/comparar?indicador=JN_EXPENSE_MAGISTRATES', tier: 'breakdown' as const },
+    { id: 'JN_EXPENSE_SERVERS', label: 'Despesa com servidores', href: '/judiciario/comparar?indicador=JN_EXPENSE_SERVERS', tier: 'breakdown' as const },
+    { id: 'JN_EXPENSE_BENEFITS', label: 'Despesa com benefícios', href: '/judiciario/comparar?indicador=JN_EXPENSE_BENEFITS', tier: 'breakdown' as const },
   ].map(k => ({ ...k, value: valE(k.id, expenseLastYear ?? 0), deltaLabel: yoyExpense(k.id) }));
 
   // P14.38 — cruzamento complementar: soma bottom-up do Anexo I bruto que cada tribunal publica (fonte e
@@ -434,9 +414,9 @@ export default async function JudiciaryPanoramaPage() {
 
           <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {expenseKpis.map(k => (
-              <Link key={k.id} href={k.href} className="focus-ring group rounded-2xl border bg-background p-4 hover:border-primary">
+              <Link key={k.id} href={k.href} className={cn('focus-ring card-lift group rounded-2xl border p-4 hover:border-primary', k.tier === 'headline' ? 'border-primary/25 bg-primary/[0.06]' : 'border-primary/10 bg-primary/[0.02]')}>
                 <span className="text-xs font-bold uppercase tracking-wide text-muted-foreground">{k.label}</span>
-                <strong className="display-title mt-1.5 block text-2xl leading-none">{k.value != null ? moneyCompact.format(k.value) : '—'}</strong>
+                <strong className="display-title mt-1.5 block text-2xl leading-none">{k.value != null ? <AnimatedNumber value={k.value} kind="currency-compact" /> : '—'}</strong>
                 <span className="mt-1.5 block text-xs text-muted-foreground">{k.deltaLabel ?? `ano-base ${expenseLastYear}`}</span>
               </Link>
             ))}
@@ -449,7 +429,7 @@ export default async function JudiciaryPanoramaPage() {
                 title="Despesa declarada por Inciso orçamentário, soma de todos os períodos publicados"
                 buckets={incisoComposition}
                 coverage={toChartCoverage('PARTIAL_COVERAGE', `Anexo I bruto por tribunal (CNJ Resolução 102/2009) · ${incisoTotalTribunais} tribunais no total, cobertura desigual por Inciso — ver nota`, { grain: 'year' })}
-                note={`Total: ${moneyFull.format(incisoTotalDespesa)}. STJ não publica no formato Anexo I (orçamento programático distinto) e fica fora desta composição. Inciso IV (Inversões Financeiras) está ausente para 3 tribunais e vale R$ 0 em todos os que o reportam. TJSP só reporta os Incisos I–IV no seu resumo consolidado. O Inciso V do TJDFT tem um recorte diferente dos demais tribunais (detalhamento por Inciso de destino, não um agregado direto comparável) — está incluído no total por ser dinheiro real, mas vale essa ressalva. Cada tribunal foi coletado numa leva única — o período varia por tribunal, não é uma série de ano-calendário fixo.`}
+                methodologyNote={`Total: ${moneyFull.format(incisoTotalDespesa)}. STJ não publica no formato Anexo I (orçamento programático distinto) e fica fora desta composição. Inciso IV (Inversões Financeiras) está ausente para 3 tribunais e vale R$ 0 em todos os que o reportam. TJSP só reporta os Incisos I–IV no seu resumo consolidado. O Inciso V do TJDFT tem um recorte diferente dos demais tribunais (detalhamento por Inciso de destino, não um agregado direto comparável) — está incluído no total por ser dinheiro real, mas vale essa ressalva. Cada tribunal foi coletado numa leva única — o período varia por tribunal, não é uma série de ano-calendário fixo.`}
               />
             ) : (
               <div className="rounded-2xl border bg-background p-5">
@@ -470,29 +450,6 @@ export default async function JudiciaryPanoramaPage() {
               coverage={toChartCoverage('AVAILABLE', 'CNJ Justiça em Números · cada categoria indexada ao seu próprio valor de 2015 (não comparável em R$ nominal — escalas muito diferentes)', { from: `${growthYears[0] ?? ''}-01-01`, to: `${expenseLastYear}-12-31`, grain: 'year' })}
             />
           </div>
-
-          {magistrateExpenseRankedAll.length > 0 && (
-            <div className="mt-6 rounded-2xl border bg-background p-5 sm:p-6">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Casos novos × processos baixados</p>
-                <p className="text-xs text-muted-foreground">CNJ · {heroYears[0]}–{heroYears.at(-1)}</p>
-              </div>
-              <svg viewBox={`0 0 ${HERO_W} ${HERO_H}`} className="mt-3 h-auto w-full" role="img" aria-label={`Casos novos e processos baixados, ${heroYears[0]} a ${heroYears.at(-1)}`}>
-                <polyline points={heroNewPts.map(p => `${p.x},${p.y}`).join(' ')} fill="none" stroke="#9fd8c3" strokeWidth={2.5} />
-                <polyline points={heroDispPts.map(p => `${p.x},${p.y}`).join(' ')} fill="none" stroke="#d39a3c" strokeWidth={2.5} />
-                {heroNewPts.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={2.5} fill="#9fd8c3" />)}
-                {heroDispPts.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={2.5} fill="#d39a3c" />)}
-                {heroYears.map((y, i) => (i === 0 || i === heroYears.length - 1) && <text key={y} x={heroX(i)} y={HERO_H - 4} textAnchor={i === 0 ? 'start' : 'end'} className="fill-muted-foreground text-[9px]">{y}</text>)}
-              </svg>
-              <div className="mt-2 flex gap-3 text-xs text-muted-foreground"><span className="flex items-center gap-1"><i className="size-2.5 rounded-sm bg-[#9fd8c3]" /> Casos novos</span><span className="flex items-center gap-1"><i className="size-2.5 rounded-sm bg-[#d39a3c]" /> Processos baixados</span></div>
-              <div className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4 border-t pt-5 sm:grid-cols-4">
-                <div className="min-w-0"><span className="text-[0.68rem] font-bold uppercase tracking-wide text-muted-foreground">Casos novos</span><strong className="display-title mt-1 block text-[clamp(1.05rem,1.6vw,1.4rem)] leading-none">{newCases !== null ? int.format(newCases) : '—'}</strong><span className="mt-1 block text-[0.65rem] text-muted-foreground">{yoy(newCases, newCasesPrev) ?? overview.data.year}</span></div>
-                <div className="min-w-0"><span className="text-[0.68rem] font-bold uppercase tracking-wide text-muted-foreground">Baixados</span><strong className="display-title mt-1 block text-[clamp(1.05rem,1.6vw,1.4rem)] leading-none">{disposed?.value != null ? int.format(Number(disposed.value)) : '—'}</strong><span className="mt-1 block text-[0.65rem] text-muted-foreground">{yoy(disposed?.value != null ? Number(disposed.value) : null, disposedPrev) ?? overview.data.year}</span></div>
-                <div className="min-w-0"><span className="text-[0.68rem] font-bold uppercase tracking-wide text-muted-foreground">Pendentes</span><strong className="display-title mt-1 block text-[clamp(1.05rem,1.6vw,1.4rem)] leading-none">{pending?.value != null ? int.format(Number(pending.value)) : '—'}</strong><span className="mt-1 block text-[0.65rem] text-muted-foreground">acervo ao fim do ano</span></div>
-                <div className="min-w-0"><span className="text-[0.68rem] font-bold uppercase tracking-wide text-muted-foreground">Magistrados</span><strong className="display-title mt-1 block text-[clamp(1.05rem,1.6vw,1.4rem)] leading-none">{magistrates?.value != null ? int.format(Number(magistrates.value)) : '—'}</strong><span className="mt-1 block text-[0.65rem] text-muted-foreground">{magistrates?.institutions ?? 0} instituições</span></div>
-              </div>
-            </div>
-          )}
         </div>
       </section>
 
@@ -604,10 +561,10 @@ export default async function JudiciaryPanoramaPage() {
 
       <section className="border-t bg-card py-12">
         <div className="page-shell grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Link href="/judiciario/tribunais" className="focus-ring rounded-2xl border bg-background p-5 hover:border-primary"><Building2 className="text-primary" /><strong className="mt-3 block">93 instituições</strong><p className="mt-1 text-xs text-muted-foreground">Diretório completo de tribunais, com cobertura declarada em cada um.</p></Link>
-          <Link href="/judiciario/comparar" className="focus-ring rounded-2xl border bg-background p-5 hover:border-primary"><Scale className="text-primary" /><strong className="mt-3 block">Comparador</strong><p className="mt-1 text-xs text-muted-foreground">Compare tribunais num indicador, com metodologia e cobertura lado a lado.</p></Link>
-          <Link href="/judiciario/stj/precedentes" className="focus-ring rounded-2xl border bg-background p-5 hover:border-primary"><Gavel className="text-primary" /><strong className="mt-3 block">2.369 precedentes do STJ</strong><p className="mt-1 text-xs text-muted-foreground">Precedentes qualificados, processos vinculados e decisões — recorte parcial, sempre identificado.</p></Link>
-          <Link href="/judiciario/stf/temas" className="focus-ring rounded-2xl border bg-background p-5 hover:border-primary"><Gavel className="text-primary" /><strong className="mt-3 block">1.498 temas de Repercussão Geral do STF</strong><p className="mt-1 text-xs text-muted-foreground">Teses fixadas pelo Supremo em questões constitucionais com repercussão para todo o país.</p></Link>
+          <Link href="/judiciario/tribunais" className="focus-ring card-lift rounded-2xl border bg-background p-5 hover:border-primary"><Building2 className="text-primary" /><strong className="mt-3 block">93 instituições</strong><p className="mt-1 text-xs text-muted-foreground">Diretório completo de tribunais, com cobertura declarada em cada um.</p></Link>
+          <Link href="/judiciario/comparar" className="focus-ring card-lift rounded-2xl border bg-background p-5 hover:border-primary"><Scale className="text-primary" /><strong className="mt-3 block">Comparador</strong><p className="mt-1 text-xs text-muted-foreground">Compare tribunais num indicador, com metodologia e cobertura lado a lado.</p></Link>
+          <Link href="/judiciario/stj/precedentes" className="focus-ring card-lift rounded-2xl border bg-background p-5 hover:border-primary"><Gavel className="text-primary" /><strong className="mt-3 block">2.369 precedentes do STJ</strong><p className="mt-1 text-xs text-muted-foreground">Precedentes qualificados, processos vinculados e decisões — recorte parcial, sempre identificado.</p></Link>
+          <Link href="/judiciario/stf/temas" className="focus-ring card-lift rounded-2xl border bg-background p-5 hover:border-primary"><Gavel className="text-primary" /><strong className="mt-3 block">1.498 temas de Repercussão Geral do STF</strong><p className="mt-1 text-xs text-muted-foreground">Teses fixadas pelo Supremo em questões constitucionais com repercussão para todo o país.</p></Link>
         </div>
       </section>
     </main>

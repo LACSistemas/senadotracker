@@ -170,6 +170,52 @@ export async function readStateHouseStory(pool: Pool, house: string): Promise<St
 
 export interface StateHouseGlance { house: string; seats: StorySeats | null; proposalsTotal: number | null; proposalsYear: number | null; hasFinance: boolean }
 
+export interface StateProposalsAggregate {
+  /** Ano predominante entre as `byMonth` publicadas (cada Casa já filtra seu próprio ano em `refreshStateHouseStory`;
+      alguns registros isolados de outros anos são ruído de parsing de data e ficam fora da série). */
+  year: number | null;
+  /** Rótulos normalizados por maiúsculas/minúsculas (mesma palavra em Casas diferentes não vira duas fatias);
+      vocabulários realmente distintos entre Casas permanecem distintos. Top 5 + "Outros status". */
+  statusBreakdown: Array<{ label: string; count: number }>;
+  proposalsByMonth: Array<{ month: string; n: number }>;
+}
+
+/** Agregado de proposições das 27 Assembleias juntas (seção "O Congresso em ação" de /legislativo) — soma os
+    `house_story.proposals` já publicados por Casa; nenhuma consulta às tabelas de origem. */
+export async function readStateProposalsAggregate(pool: Pool): Promise<StateProposalsAggregate> {
+  let rows: Array<{ house: string; payload: any }>;
+  try { rows = (await pool.query(`SELECT house, payload FROM ${STATE_STORY_SCHEMA}.house_story WHERE section='proposals'`)).rows; }
+  catch (error) { if ((error as { code?: string }).code === '42P01') return { year: null, statusBreakdown: [], proposalsByMonth: [] }; throw error; }
+  const statusCounts = new Map<string, number>(), monthCounts = new Map<string, number>();
+  const normalizeStatus = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '—') return 'Status não informado';
+    const lower = trimmed.toLocaleLowerCase('pt-BR');
+    return lower.charAt(0).toLocaleUpperCase('pt-BR') + lower.slice(1);
+  };
+  for (const row of rows) {
+    const payload = row.payload ?? {};
+    for (const s of (payload.statuses as Array<{ status: string; n: number }> | undefined) ?? []) {
+      const label = normalizeStatus(String(s.status ?? ''));
+      statusCounts.set(label, (statusCounts.get(label) ?? 0) + Number(s.n ?? 0));
+    }
+    for (const m of (payload.byMonth as Array<{ month: string; n: number }> | undefined) ?? []) {
+      monthCounts.set(m.month, (monthCounts.get(m.month) ?? 0) + Number(m.n ?? 0));
+    }
+  }
+  const byYear = new Map<string, number>();
+  for (const [month, n] of monthCounts) { const year = month.slice(0, 4); byYear.set(year, (byYear.get(year) ?? 0) + n); }
+  const dominantYear = [...byYear.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const proposalsByMonth = [...monthCounts.entries()]
+    .filter(([month]) => !dominantYear || month.startsWith(dominantYear))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, n]) => ({ month, n }));
+  const sortedStatuses = [...statusCounts.entries()].sort((a, b) => b[1] - a[1]);
+  const top = sortedStatuses.slice(0, 5), restTotal = sortedStatuses.slice(5).reduce((sum, [, n]) => sum + n, 0);
+  const statusBreakdown = [...top.map(([label, count]) => ({ label, count })), ...(restTotal > 0 ? [{ label: 'Outros status', count: restTotal }] : [])];
+  return { year: dominantYear ? Number(dominantYear) : null, statusBreakdown, proposalsByMonth };
+}
+
 /** Uma consulta para a landing nacional: composição e presença de domínios das 27 Casas, sem varrer tabelas de origem. */
 export async function readStateHouseGlances(pool: Pool): Promise<StateHouseGlance[]> {
   let rows: Array<{ house: string; section: string; payload: any }>;

@@ -40,6 +40,7 @@ export const commissionOverview = (...args: any[]): Promise<Contract<'commission
 export const comparison = (source: any, year: number, filters: any = {}): Promise<Contract<'comparison'>> => call('expenseComparison', source, year, filters);
 export const comparisonDashboard = (...args: any[]): Promise<CompatResult<ComparisonCompat>> => call('comparisonDashboard', ...args) as Promise<CompatResult<ComparisonCompat>>;
 export const comparisonYears = (source: any): Promise<Contract<'comparisonYears'>> => call('expenseYears', source);
+export const expenseCategoryTotals = (source: any, year: number): Promise<Contract<'expenseCategoryTotals'>> => call('expenseCategoryTotals', source, year);
 export const congressSupplierCategoryMix = (...args: any[]): Promise<Contract<'congressSupplierCategoryMix'>> => call('congressSupplierCategoryMix', ...args);
 export const congressSupplierOverview = (...args: any[]): Promise<Contract<'congressSupplierOverview'>> => call('congressSupplierOverview', ...args);
 export const expenseDetail = (...args: any[]): Promise<Contract<'expenseDetail'>> => call('expenseDetail', ...args);

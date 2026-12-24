@@ -5,10 +5,10 @@ import { saveRaw } from './raw.ts';
 /** IPCA número-índice (base dez/1993=100), agregado 1737 / variável 2266 do SIDRA.
     O número-índice, e não a variação mensal, é o que permite deflacionar entre dois meses quaisquer
     sem acumular arredondamento de doze taxas por ano. */
-const series={ipca:{aggregate:'1737',variable:'2266',label:'IPCA — número-índice (dez/1993=100)'}} as const;
+export const series={ipca:{aggregate:'1737',variable:'2266',label:'IPCA — número-índice (dez/1993=100)'}} as const;
 export type PriceIndexCode=keyof typeof series;
 export const priceIndexCodes=Object.keys(series) as PriceIndexCode[];
-const sourceUrl=(code:PriceIndexCode)=>`https://servicodados.ibge.gov.br/api/v3/agregados/${series[code].aggregate}/periodos/all/variaveis/${series[code].variable}?localidades=N1[all]`;
+export const sourceUrl=(code:PriceIndexCode)=>`https://servicodados.ibge.gov.br/api/v3/agregados/${series[code].aggregate}/periodos/all/variaveis/${series[code].variable}?localidades=N1[all]`;
 
 interface SidraCell{serie?:Record<string,unknown>}
 interface SidraVariable{resultados?:Array<{series?:SidraCell[]}>}

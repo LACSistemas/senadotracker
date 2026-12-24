@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { FLOW_COLS, FLOW_SCALE } from './educacao-flow-catalog.ts';
 
 /**
  * Benchmarks de Ensino Superior e CAPES (município × municípios da mesma UF; UF × as 27 UFs), no padrão de `security-bench.ts`:
@@ -62,6 +63,60 @@ export async function idebMunicipalBench(q: Q, o: { ufCode: number; year: number
     HAVING count(*) >= $5`, [o.year, o.ufCode, o.stage, o.dep, EDU_BENCH_MIN_MUNICIPALITIES]);
   const row = r.rows[0]; return row ? pt(o.year, row) : null;
 }
+export interface EduRankRow { entityId: number; name: string; uf: string | null; ibge7: number; value: number }
+/**
+ * Ranking de Ideb (as 27 UFs, ou os municípios de uma UF/do Brasil inteiro) numa etapa/rede: ao
+ * contrário dos indicadores territoriais genéricos (ver `getIndicatorRanking` em `read.ts`, sempre
+ * `ranking_allowed = false`), Ideb/Saeb/abandono já são tratados pelo produto como taxas/notas
+ * comparáveis entre territórios de porte diferente (mesma premissa de `idebUfBench`/`idebMunicipalBench`
+ * acima) -- por isso este ranking é uma lista ordenada de verdade, não só um percentil.
+ */
+export async function idebRanking(q: Q, o: { scope: 'uf' | 'municipio'; ufCode?: number | undefined; year?: number | undefined; stage: number; dep: number; limit?: number | undefined; order?: 'asc' | 'desc' | undefined }): Promise<{ year: number; rows: EduRankRow[] } | null> {
+  let year = o.year ?? null;
+  if (!year) {
+    const latest = (await q.query(`SELECT max(year)::int AS y FROM civica_exec.exec_edu_ideb_terr WHERE stage = $1 AND dep = $2`, [o.stage, o.dep])).rows[0]?.y;
+    if (!latest) return null;
+    year = Number(latest);
+  }
+  const order = o.order === 'asc' ? 'ASC' : 'DESC';
+  const kind = o.scope === 'uf' ? 3 : 4;
+  const params: unknown[] = [year, o.stage, o.dep];
+  let ufFilter = '';
+  if (o.scope === 'municipio' && o.ufCode) { params.push(o.ufCode); ufFilter = `AND e.uf_code = $${params.length}`; }
+  params.push(Math.min(Math.max(o.limit ?? 10, 1), 50));
+  const r = await q.query(`
+    SELECT e.entity_id, e.name, e.uf, e.ibge7, t.ideb
+    FROM civica_exec.exec_edu_ideb_terr t JOIN civica_exec.exec_entity e ON e.entity_id = t.entity_id AND e.kind = ${kind}
+    WHERE t.year = $1 AND t.stage = $2 AND t.dep = $3 AND t.ideb IS NOT NULL ${ufFilter}
+    ORDER BY t.ideb ${order} LIMIT $${params.length}`, params);
+  return { year, rows: r.rows.map(x => ({ entityId: Number(x.entity_id), name: String(x.name), uf: (x.uf as string | null) ?? null, ibge7: Number(x.ibge7), value: Number(x.ideb) })) };
+}
+
+export interface SaebRankRow { entityId: number; name: string; uf: string | null; ibge7: number; value: number }
+/** Ranking de Saeb (nota média por disciplina/série), mesmo padrão de `idebRanking` acima -- Saeb também é
+ * tratado como nota comparável entre territórios (não passa por `ranking_allowed`). Sempre `loc=0, cap=0`
+ * (rede total, sem recorte de localização/capital), igual a `saebUfBench`/`saebMunicipalBench`. */
+export async function saebRanking(q: Q, o: { scope: 'uf' | 'municipio'; ufCode?: number | undefined; year?: number | undefined; subj: number; grade: number; dep: number; limit?: number | undefined; order?: 'asc' | 'desc' | undefined }): Promise<{ year: number; rows: SaebRankRow[] } | null> {
+  let year = o.year ?? null;
+  if (!year) {
+    const latest = (await q.query(`SELECT max(year)::int AS y FROM civica_exec.exec_edu_saeb_terr WHERE subj = $1 AND grade = $2 AND dep = $3`, [o.subj, o.grade, o.dep])).rows[0]?.y;
+    if (!latest) return null;
+    year = Number(latest);
+  }
+  const order = o.order === 'asc' ? 'ASC' : 'DESC';
+  const kind = o.scope === 'uf' ? 3 : 4;
+  const params: unknown[] = [year, o.subj, o.grade, o.dep];
+  let ufFilter = '';
+  if (o.scope === 'municipio' && o.ufCode) { params.push(o.ufCode); ufFilter = `AND e.uf_code = $${params.length}`; }
+  params.push(Math.min(Math.max(o.limit ?? 10, 1), 50));
+  const r = await q.query(`
+    SELECT e.entity_id, e.name, e.uf, e.ibge7, t.media
+    FROM civica_exec.exec_edu_saeb_terr t JOIN civica_exec.exec_entity e ON e.entity_id = t.entity_id AND e.kind = ${kind}
+    WHERE t.year = $1 AND t.subj = $2 AND t.grade = $3 AND t.dep = $4 AND t.loc = 0 AND t.cap = 0 AND t.media IS NOT NULL ${ufFilter}
+    ORDER BY t.media ${order} LIMIT $${params.length}`, params);
+  return { year, rows: r.rows.map(x => ({ entityId: Number(x.entity_id), name: String(x.name), uf: (x.uf as string | null) ?? null, ibge7: Number(x.ibge7), value: Number(x.media) })) };
+}
+
 export async function idebUfBench(q: Q, o: { year: number; stage: number; dep: number }): Promise<EduBenchPoint | null> {
   const r = await q.query(`
     SELECT count(*)::int AS n, 27 AS universe,
@@ -90,6 +145,28 @@ export async function flowAbandonoUfBench(q: Q, o: { year: number }): Promise<Ed
     WHERE t.year = $1 AND t.dep = 0 AND t.loc = 0 AND t.ab_fun IS NOT NULL
     HAVING count(*) >= $2`, [o.year, EDU_BENCH_MIN_UFS]);
   const row = r.rows[0]; return row ? pt(o.year, row) : null;
+}
+
+const FLOW_COL_SET = new Set(FLOW_COLS);
+/**
+ * O número do Brasil como um todo pra uma taxa de fluxo (abandono/reprovação/aprovação/distorção por
+ * etapa) -- `kind = 1` já é a linha nacional publicada pelo INEP, rede total e localização total; não é
+ * uma média calculada por aqui, é o dado que a fonte já agrega. Diferente de `flowAbandonoUfBench`, que é
+ * o percentil ENTRE as 27 UFs (não existe uma linha "Brasil" nesse outro sentido). `col` vem de
+ * `FLOW_COLS` (ex. `ab_fun`, `rp_med`) -- validado contra a lista antes de entrar na query porque é
+ * nome de coluna, não dá pra parametrizar.
+ */
+export async function flowBrasil(q: Q, o: { col: string; year?: number | undefined }): Promise<{ year: number; value: number } | null> {
+  if (!FLOW_COL_SET.has(o.col)) return null;
+  let year = o.year ?? null;
+  if (!year) {
+    const latest = (await q.query(`SELECT max(t.year)::int AS y FROM civica_exec.exec_edu_flow_terr t JOIN civica_exec.exec_entity e ON e.entity_id = t.entity_id WHERE e.kind = 1 AND t.dep = 0 AND t.loc = 0 AND t.${o.col} IS NOT NULL`)).rows[0]?.y;
+    if (!latest) return null;
+    year = Number(latest);
+  }
+  const r = await q.query(`SELECT t.${o.col} AS v FROM civica_exec.exec_edu_flow_terr t JOIN civica_exec.exec_entity e ON e.entity_id = t.entity_id WHERE e.kind = 1 AND t.dep = 0 AND t.loc = 0 AND t.year = $1`, [year]);
+  const v = r.rows[0]?.v;
+  return v == null ? null : { year, value: Math.round((Number(v) / FLOW_SCALE) * 10000) / 10000 };
 }
 
 /** UF × as 27 UFs no Censo da Educação Superior. */

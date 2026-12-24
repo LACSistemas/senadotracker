@@ -1,4 +1,5 @@
 ﻿import Link from 'next/link';
+import type { ReactNode } from 'react';
 import { BarChart3 } from 'lucide-react';
 import type { Source } from '@senadotracker/domain';
 import type { VoteAxis } from '@senadotracker/db';
@@ -18,6 +19,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { ComparisonMultiSelect } from '@/components/comparison-multi-select';
 import { ComparisonCosts } from '@/components/comparison-costs';
 import { ComparisonPatrimony } from '@/components/comparison-patrimony';
+import { StickyTable, type StickyColumn } from '@/components/sticky-table';
 
 export const dynamic='force-dynamic';
 type Params=Record<string,string|string[]|undefined>;
@@ -26,6 +28,7 @@ const list=(value:string|undefined)=>[...new Set((value??'').split(',').map(item
 const colors=['#115b45','#4059ad','#d97706','#7c3aed','#be123c','#0891b2','#4d7c0f','#c2410c','#4338ca','#0f766e'];
 const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL',maximumFractionDigits:0});
 const number=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1});
+const percent=new Intl.NumberFormat('pt-BR',{style:'percent',maximumFractionDigits:1});
 const ufs='AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' ');
 
 export default async function ComparePage({searchParams}:{searchParams:Promise<Params>}){
@@ -51,7 +54,31 @@ function SelectionForm({mode,source,year,years,options,ids,partyOptions,selected
 type PersonData={source:any;year:number;people:any[];expenses:Array<{externalId:string;months:Array<{label:string;valueCents:number|null}>;[key:string]:any}>;rows:any[];coverage:any;fidelity:any[];costs:any[];cabinet:any[];agreements:any[];benchmarks:any;[key:string]:any};
 function PersonPanels({data,axis}:{data:PersonData;axis:VoteAxis|null}){
   const names=new Map(data.people.map(item=>[item.profile.externalId,item.profile.name])),metric=(id:string,key:'presence'|'participation')=>{const item=data.people.find(person=>person.profile.externalId===id)?.participation[key];return item?.numerator!==null&&item?.denominator?item.numerator/item.denominator:null},color=(id:string)=>colors[data.people.findIndex(item=>item.profile.externalId===id)]!,removeHref=(id:string)=>`/comparar?${new URLSearchParams({modo:'parlamentares',casa:data.source,ano:String(data.year),pessoas:data.people.filter(item=>item.profile.externalId!==id).map(item=>item.profile.externalId).join(',')})}`;
-  return <div className="mt-8 space-y-8"><div className="sticky top-2 z-20 flex flex-wrap gap-3 rounded-2xl border bg-background/95 p-4 shadow-sm backdrop-blur">{data.people.map((item,index)=><div key={item.profile.externalId} className="flex items-center gap-3 rounded-full border py-2 pl-2 pr-2" style={{borderColor:colors[index]}}><Link href={`/parlamentares/${data.source}/${item.profile.externalId}`} className="flex items-center gap-3"><span className="relative size-9 overflow-hidden rounded-full"><OfficialPortrait src={item.profile.photoUrl} name={item.profile.name} sizes="36px"/></span><PartyLogo party={item.profile.party} size={24}/><span><strong className="block text-sm">{item.profile.name}</strong><small>{item.profile.party}/{item.profile.uf}</small></span></Link><Link href={removeHref(item.profile.externalId)} aria-label={`Remover ${item.profile.name} da comparação`} className="focus-ring rounded-full px-2 py-1 text-lg" title="Remover">×</Link></div>)}</div>
+  // Ficha comparativa lado a lado (padrão Apple/GSMArena): indicador fixo na coluna da esquerda,
+  // cabeçalho com foto+nome fixo no topo (StickyTable já faz as duas coisas) — só os já calculados
+  // acima e em `data.cabinet`, nenhuma consulta nova.
+  type SpecRow={key:string;label:string;value:(id:string)=>ReactNode};
+  const specRows:SpecRow[]=[
+    {key:'partido',label:'Partido/UF',value:id=>{const p=data.people.find(item=>item.profile.externalId===id)!.profile;return `${p.party}/${p.uf}`}},
+    {key:'presenca',label:'Presença em sessões elegíveis',value:id=>{const v=metric(id,'presence');return v===null?'—':percent.format(v)}},
+    {key:'participacao',label:'Participação em votações nominais',value:id=>{const v=metric(id,'participation');return v===null?'—':percent.format(v)}},
+    {key:'propostas',label:'Propostas',value:id=>{const v=data.people.find(item=>item.profile.externalId===id)!.production.proposals;return v==null?'—':number.format(v)}},
+    {key:'relatorias',label:'Relatorias',value:id=>{const v=data.people.find(item=>item.profile.externalId===id)!.production.rapporteurships;return v==null?'—':number.format(v)}},
+    {key:'leis',label:'Leis ligadas',value:id=>{const v=data.people.find(item=>item.profile.externalId===id)!.production.laws;return v==null?'—':number.format(v)}},
+    {key:'gabinete-valor',label:'Gabinete · valor',value:id=>{const c=data.cabinet.find(item=>item.externalId===id);return c?.financialCents==null?'—':money.format(c.financialCents/100)}},
+    {key:'gabinete-vinculos',label:'Gabinete · vínculos',value:id=>{const c=data.cabinet.find(item=>item.externalId===id);return c?.staff==null?'—':number.format(c.staff)}},
+  ];
+  const specColumns:StickyColumn<SpecRow>[]=[
+    {key:'label',label:'Indicador',sticky:0,render:row=>row.label},
+    ...data.people.map((item,index):StickyColumn<SpecRow>=>({
+      key:item.profile.externalId,
+      label:item.profile.name,
+      header:<span className="flex items-center gap-2"><span className="relative size-6 shrink-0 overflow-hidden rounded-full"><OfficialPortrait src={item.profile.photoUrl} name={item.profile.name} sizes="24px"/></span><span style={{color:colors[index]}}>{item.profile.name}</span></span>,
+      render:row=>row.value(item.profile.externalId),
+    })),
+  ];
+  return <div className="mt-8 space-y-8"><div className="sticky top-[73px] z-20 flex flex-wrap gap-3 rounded-2xl border bg-background/95 p-4 shadow-sm backdrop-blur">{data.people.map((item,index)=><div key={item.profile.externalId} className="flex items-center gap-3 rounded-full border py-2 pl-2 pr-2" style={{borderColor:colors[index]}}><Link href={`/parlamentares/${data.source}/${item.profile.externalId}`} className="flex items-center gap-3"><span className="relative size-9 overflow-hidden rounded-full"><OfficialPortrait src={item.profile.photoUrl} name={item.profile.name} sizes="36px"/></span><PartyLogo party={item.profile.party} size={24}/><span><strong className="block text-sm">{item.profile.name}</strong><small>{item.profile.party}/{item.profile.uf}</small></span></Link><Link href={removeHref(item.profile.externalId)} aria-label={`Remover ${item.profile.name} da comparação`} className="focus-ring rounded-full px-2 py-1 text-lg" title="Remover">×</Link></div>)}</div>
+  <StickyTable caption="Ficha comparativa lado a lado" columns={specColumns} rows={specRows} rowKey={row=>row.key} widths={[180]} minWidth={180+data.people.length*170} stickyTop={165}/>
   <ComparisonCosts data={data as any} palette={colors}/><section className="grid min-w-0 gap-6 xl:grid-cols-2"><div className="min-w-0 xl:col-span-2"><MultiLineChart title="Gasto mensal da cota · R$" data={(data.expenses[0]?.months??[]).map((month,index)=>({label:month.label,values:data.expenses.map(item=>({label:names.get(item.externalId)!,value:item.months[index]?.valueCents===null?null:(item.months[index]?.valueCents??0)/100,color:color(item.externalId)}))}))} coverage={data.coverage.expenses}/></div></section>
   <section className="grid gap-6 xl:grid-cols-2"><BulletChart title="Presença em sessões elegíveis" data={data.people.map(item=>({label:item.profile.name,value:metric(item.profile.externalId,'presence'),color:color(item.profile.externalId)}))} benchmark={data.benchmarks.presence.median} coverage={{...data.coverage.votes,note:'Presença em sessões usa o lote próprio de assiduidade.'}}/><BulletChart title="Participação em votações nominais" data={data.people.map(item=>({label:item.profile.name,value:metric(item.profile.externalId,'participation'),color:color(item.profile.externalId)}))} benchmark={data.benchmarks.participation.median} coverage={data.coverage.votes}/></section>
   <GroupedBarChart title={`Produção legislativa em ${data.year}`} data={data.people.map(item=>({label:item.profile.name,values:[{label:'Propostas',value:item.production.proposals,color:color(item.profile.externalId)},{label:'Relatorias',value:item.production.rapporteurships,color:color(item.profile.externalId)},{label:'Leis ligadas',value:item.production.laws,color:color(item.profile.externalId)}]}))} coverage={data.coverage.production}/>

@@ -33,7 +33,7 @@ export class PostgresCollectorStore {
     await this.query(`INSERT INTO civica.raw_objects(id,run_id,url,fetched_at,status,content_type,sha256,path,bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING`, [id, runId, response.url, response.fetchedAt, response.status, response.contentType, createHash('sha256').update(response.bytes).digest('hex'), path, response.bytes.byteLength]);
     return id;
   }
-  async publishRun(runId: string, source: Source, expected: number, reconciliation: unknown) { const now = new Date().toISOString(); await this.query(`UPDATE civica.ingestion_runs SET finished_at=$1,status='published',expected_count=$2,roster_complete=true,reconciliation_json=$3 WHERE id=$4`, [now, expected, reconciliation, runId]); await this.query(`INSERT INTO civica.publication_batches(id,source,published_at) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING`, [runId, source, now]); await this.query(`INSERT INTO civica.active_publications(source,batch_id) VALUES($1,$2) ON CONFLICT(source) DO UPDATE SET batch_id=excluded.batch_id`, [source, runId]); }
+  async publishRun(runId: string, source: Source, expected: number, reconciliation: unknown) { const now = new Date().toISOString(); await this.query(`UPDATE civica.ingestion_runs SET finished_at=$1,status='published',expected_count=$2,roster_complete=1,reconciliation_json=$3 WHERE id=$4`, [now, expected, reconciliation, runId]); await this.query(`INSERT INTO civica.publication_batches(id,source,published_at) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING`, [runId, source, now]); await this.query(`INSERT INTO civica.active_publications(source,batch_id) VALUES($1,$2) ON CONFLICT(source) DO UPDATE SET batch_id=excluded.batch_id`, [source, runId]); }
 }
 
 function personId(source: Source, externalId: string) { return `person:${source}:${externalId}`; }
@@ -69,13 +69,16 @@ export async function collectSourcePostgres(options: PostgresCollectOptions) {
       }
     }
     await store.transaction(async client => {
+      // publication_batches must exist before any profiles row can reference it as batch_id (fk_profiles_2);
+      // publishRun's own insert of this row later becomes a harmless ON CONFLICT DO NOTHING no-op.
+      await client.query(`INSERT INTO civica.publication_batches(id,source,published_at) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING`, [runId, options.source, new Date().toISOString()]);
       for (const profile of profiles) {
         const pid = personId(options.source, profile.externalId); const now = new Date().toISOString();
         await client.query(`INSERT INTO civica.people(id,created_at) VALUES($1,$2) ON CONFLICT(id) DO NOTHING`, [pid, now]);
         await client.query(`INSERT INTO civica.profiles(batch_id,person_id,external_id,name,search_name,uf,party,raw_id,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(batch_id,external_id) DO UPDATE SET payload=excluded.payload,name=excluded.name,search_name=excluded.search_name,uf=excluded.uf,party=excluded.party`, [runId,pid,profile.externalId,profile.name,searchText(profile.name),profile.uf,profile.party,profile.rawId,payloadFor(profile)]);
         for (const m of profile.mandates) await client.query(`INSERT INTO civica.mandates(batch_id,person_id,key,raw_id,payload) VALUES($1,$2,$3,$4,$5) ON CONFLICT(batch_id,person_id,key) DO UPDATE SET payload=excluded.payload`, [runId,pid,m.key,m.rawId,JSON.stringify(m)]);
-        for (const e of profile.exercises) await client.query(`INSERT INTO civica.exercise_periods(batch_id,person_id,key,mandate_key,start,end,raw_id,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(batch_id,person_id,key) DO UPDATE SET payload=excluded.payload,start=excluded.start,end=excluded.end`, [runId,pid,e.key,e.mandateKey,e.start,e.end,e.rawId,JSON.stringify(e)]);
-        for (const p of profile.parties) await client.query(`INSERT INTO civica.party_memberships(batch_id,person_id,key,start,end,raw_id,payload) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(batch_id,person_id,key) DO UPDATE SET payload=excluded.payload,start=excluded.start,end=excluded.end`, [runId,pid,p.key,p.start,p.end,p.rawId,JSON.stringify(p)]);
+        for (const e of profile.exercises) await client.query(`INSERT INTO civica.exercise_periods(batch_id,person_id,key,mandate_key,"start","end",raw_id,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(batch_id,person_id,key) DO UPDATE SET payload=excluded.payload,"start"=excluded."start","end"=excluded."end"`, [runId,pid,e.key,e.mandateKey,e.start,e.end,e.rawId,JSON.stringify(e)]);
+        for (const p of profile.parties) await client.query(`INSERT INTO civica.party_memberships(batch_id,person_id,key,"start","end",raw_id,payload) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(batch_id,person_id,key) DO UPDATE SET payload=excluded.payload,"start"=excluded."start","end"=excluded."end"`, [runId,pid,p.key,p.start,p.end,p.rawId,JSON.stringify(p)]);
         for (const e of profile.events) await client.query(`INSERT INTO civica.history_events(batch_id,person_id,key,raw_id,payload) VALUES($1,$2,$3,$4,$5) ON CONFLICT(batch_id,person_id,key) DO UPDATE SET payload=excluded.payload`, [runId,pid,e.key,e.rawId,JSON.stringify(e)]);
       }
     });

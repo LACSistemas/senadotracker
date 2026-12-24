@@ -61,6 +61,8 @@
 * { border-color:var(--border); }
 html { scroll-behavior:smooth; }
 body { margin:0; background:var(--background); color:var(--foreground); font-family:var(--font-sans); text-rendering:optimizeLegibility; }
+/* Espaço para a barra de navegação inferior fixa (bottom-nav.tsx), só abaixo do breakpoint md onde ela aparece. */
+@media (max-width:767px) { body { padding-bottom:calc(60px + env(safe-area-inset-bottom)); } }
 a { text-underline-offset:4px; }
 button,input,select { font:inherit; }
 ::selection { background:#bfdbc9; color:#0c3026; }
@@ -110,7 +112,7 @@ button,input,select { font:inherit; }
 .strip-seg:hover,.strip-seg:focus-visible { filter:brightness(1.1) saturate(1.05); }
 .strip-dim .strip-seg:not([data-active="true"]) { opacity:.42; }
 /* Mapa coroplético territorial: a região sob o cursor ganha brilho e as demais esmaecem levemente — sem JS, só :has(). */
-.map-regions .map-region { transition:opacity .15s ease,filter .15s ease; }
+.map-regions .map-region { transition:opacity .18s cubic-bezier(.2,.7,.2,1),filter .18s cubic-bezier(.2,.7,.2,1),stroke-width .2s cubic-bezier(.2,.7,.2,1),stroke .2s ease; }
 .map-regions:has(.map-region:hover) .map-region:not(:hover) { opacity:.55; }
 .map-regions .map-region:hover,.map-regions .map-region:focus-visible { filter:brightness(1.08) saturate(1.08); }
 @media (prefers-reduced-motion:reduce) { .map-regions .map-region { transition:none; } }
@@ -136,6 +138,13 @@ button,input,select { font:inherit; }
   .card-lift:hover { transform:none; }
 }
 
+/* Esqueletos de carregamento (loading.tsx): um brilho diagonal varre o bloco, em vez do pulso de opacidade
+   genérico do Tailwind — a cor de fundo continua vindo da classe do chamador (bg-muted, bg-white/15 etc.),
+   este seletor só soma o brilho por cima. */
+@keyframes skeleton-sheen { from { background-position:-150% 0; } to { background-position:150% 0; } }
+.skeleton { position:relative; overflow:hidden; background-image:linear-gradient(100deg,transparent 35%,rgba(255,255,255,.4) 50%,transparent 65%); background-size:250% 100%; animation:skeleton-sheen 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion:reduce) { .skeleton { animation:none; background-image:none; } }
+
 /* Ponto "atual" na mini-linha do tempo de atuação (Onde atua?): pulso suave que marca a designação em curso. */
 @keyframes ap-pulse { 0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--primary) 55%, transparent); } 50% { box-shadow:0 0 0 4px color-mix(in srgb, var(--primary) 0%, transparent); } }
 .ap-pulse { animation:ap-pulse 2s ease-in-out infinite; }
@@ -146,6 +155,30 @@ button,input,select { font:inherit; }
 .hemi-party { transition:opacity .2s ease; animation:hemi-in .6s cubic-bezier(.2,.7,.2,1) backwards; animation-delay:var(--d,0ms); }
 .hemi-party circle { stroke:var(--card); stroke-width:.5; }
 @media (prefers-reduced-motion:reduce) { .hemi-party { animation:none; } }
+
+/* Scrollytelling (scrolly-chart.tsx): camadas de gráfico empilhadas na mesma célula de grid, só a do
+   passo ativo fica visível (crossfade); o passo de texto ativo ganha destaque sobre os vizinhos. */
+.scrolly-layers { display:grid; }
+.scrolly-layers>* { grid-area:1/1; opacity:0; pointer-events:none; transition:opacity .4s ease; }
+.scrolly-layers>[data-active="true"] { opacity:1; pointer-events:auto; }
+.scrolly-step { opacity:.4; transition:opacity .3s ease,border-color .3s ease; }
+.scrolly-step[data-active="true"] { opacity:1; border-color:var(--primary); }
+@media (prefers-reduced-motion:reduce) { .scrolly-layers>*,.scrolly-step { transition:none; } }
+
+/* Toasts (components/toast.tsx): entram subindo+desaparecendo de baixo, sempre pelo fim da pilha. */
+@keyframes toast-in { from { opacity:0; transform:translateY(8px) scale(.96); } to { opacity:1; transform:none; } }
+.toast-in { animation:toast-in .22s cubic-bezier(.2,.7,.2,1) both; }
+@media (prefers-reduced-motion:reduce) { .toast-in { animation:none; } }
+
+/* Fotos oficiais (app-image.tsx): fade-in no onLoad para não "piscar" ao rolar listas de retratos. */
+.img-fade-in { opacity:0; transition:opacity .25s ease; }
+.img-fade-in[data-loaded="true"] { opacity:1; }
+@media (prefers-reduced-motion:reduce) { .img-fade-in { transition:none; } }
+
+/* Mini-cabeçalho sticky do perfil (heroes.tsx): desliza a partir de cima quando o hero sai da viewport. */
+@keyframes mini-header-in { from { opacity:0; transform:translateY(-100%); } to { opacity:1; transform:none; } }
+.mini-header-in { animation:mini-header-in .22s cubic-bezier(.2,.7,.2,1) both; }
+@media (prefers-reduced-motion:reduce) { .mini-header-in { animation:none; } }
 
 /* Troca de aba do perfil: a seção que passa de display:none a visível reinicia a animação (só depois da 1ª troca, para não animar a carga). */
 @keyframes tab-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
@@ -162,3 +195,13 @@ button,input,select { font:inherit; }
   .source-logos-track { animation:none; flex-wrap:wrap; width:auto; -webkit-mask-image:none; mask-image:none; }
   .source-logos-track li[aria-hidden="true"] { display:none; }
 }
+
+/* Tradução (Google Website Translator): escondemos todo o cromo padrão do Google — a UI é nosso
+   próprio botão em TranslateToggle. O widget ainda funciona (lê/escreve o cookie googtrans),
+   só não aparece. */
+.goog-te-banner-frame.skiptranslate,
+.goog-te-balloon-frame,
+.goog-tooltip,
+.goog-tooltip:hover,
+.goog-text-highlight { display:none !important; background:none !important; box-shadow:none !important; }
+body { top:0 !important; }

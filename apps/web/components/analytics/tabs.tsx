@@ -10,6 +10,7 @@ const TABS = [
   { href: '/admin/analytics/behavior', label: 'Comportamento' },
   { href: '/admin/analytics/audience', label: 'Público' },
   { href: '/admin/analytics/product', label: 'Produto' },
+  { href: '/admin/analytics/aurora', label: 'Aurora' },
 ];
 
 /** Nav de abas + linha de filtro ativo, lida via useSearchParams (não dá pra ler query string em

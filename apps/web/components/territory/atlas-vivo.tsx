@@ -46,6 +46,7 @@ export function AtlasVivo({ geometry, names, values, flags, metric, ramp, missin
   const [dragging, setDragging] = useState(false);
   const [instant, setInstant] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(initialSelected);
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
   const live = useRef({ scale: 1, tx: 0, ty: 0 });
   useEffect(() => { live.current = { scale, tx, ty }; }, [scale, tx, ty]);
   const dragOrigin = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null);
@@ -158,6 +159,22 @@ export function AtlasVivo({ geometry, names, values, flags, metric, ramp, missin
     return () => stage.removeEventListener('wheel', onWheel);
   }, [zoomAt]);
 
+  // Minimapa "overview+detail" (Datawrapper/Flourish): dimensão real do palco, só pra desenhar o
+  // retângulo de viewport no minimapa — nenhuma leitura de viewBox precisa entrar nessa conta porque o
+  // retângulo é posicionado em % do próprio palco, não em unidades de geometria.
+  useEffect(() => {
+    const stage = stageRef.current; if (!stage) return;
+    const ro = new ResizeObserver(([entry]) => { if (entry) setStageSize({ w: entry.contentRect.width, h: entry.contentRect.height }); });
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, []);
+  const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+  const showMinimap = scale > 1.3 && stageSize.w > 0 && stageSize.h > 0;
+  const viewRect = showMinimap ? {
+    left: clamp01(-tx / scale / stageSize.w), top: clamp01(-ty / scale / stageSize.h),
+    right: clamp01((stageSize.w - tx) / scale / stageSize.w), bottom: clamp01((stageSize.h - ty) / scale / stageSize.h),
+  } : null;
+
   const select = (id: number | null) => { setSelectedId(id); syncUrl(id); if (id) focusOn(id); };
   const centerZoom = (factor: number) => { const r = stageRef.current?.getBoundingClientRect(); zoomAt((r?.width ?? 0) / 2, (r?.height ?? 0) / 2, factor); };
 
@@ -201,7 +218,7 @@ export function AtlasVivo({ geometry, names, values, flags, metric, ramp, missin
         <div ref={stageRef} tabIndex={0} role="application" aria-roledescription="mapa interativo" aria-label={`Atlas Vivo: mapa dos municípios colorido por ${metric.label}. Use as setas para mover e + / - para ampliar.`}
           onKeyDown={onKeyDown}
           onPointerDown={e => { if (e.button !== 0) return; moved.current = false; setDragging(true); setInstant(true); dragOrigin.current = { x: e.clientX, y: e.clientY, tx, ty }; }}
-          data-dragging={dragging} className="atlas-stage focus-ring overflow-hidden rounded-3xl border bg-card" style={{ height: 'min(70vh, 42rem)' }}>
+          data-dragging={dragging} className="atlas-stage focus-ring relative overflow-hidden rounded-3xl border bg-card" style={{ height: 'min(70vh, 42rem)' }}>
           <div className="atlas-canvas h-full w-full" data-instant={instant} style={{ transform: `translate(${tx}px, ${ty}px) scale(${scale})` }}>
             <svg viewBox={geometry.viewBox} className="map-regions pointer-events-auto h-full w-full p-4">
               {geometry.items.map(item => {
@@ -220,6 +237,15 @@ export function AtlasVivo({ geometry, names, values, flags, metric, ramp, missin
               })}
             </svg>
           </div>
+          {/* Minimapa "overview+detail" (Datawrapper/Flourish): nunca perder o contexto geográfico ao
+              ampliar bastante o zoom — só aparece acima de ~1.3x, quando o mapa principal já não mostra
+              o estado inteiro. */}
+          {showMinimap && viewRect && <div aria-hidden="true" className="absolute right-3 top-3 z-10 h-24 w-24 overflow-hidden rounded-lg border bg-card/90 shadow-md sm:h-28 sm:w-28">
+            <svg viewBox={geometry.viewBox} className="h-full w-full p-1">
+              {geometry.items.map(item => <path key={item.id} d={item.d} fill="var(--muted-foreground)" fillOpacity={0.35} stroke="var(--card)" strokeWidth={0.6} />)}
+            </svg>
+            <div className="absolute border-2 border-primary bg-primary/15" style={{ left: `${viewRect.left * 100}%`, top: `${viewRect.top * 100}%`, width: `${(viewRect.right - viewRect.left) * 100}%`, height: `${(viewRect.bottom - viewRect.top) * 100}%` }} />
+          </div>}
         </div>
         <figcaption className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {ramp.map((c, i) => <span key={c} className="inline-flex items-center gap-1.5"><span className="inline-block h-3 w-5 rounded-sm border" style={{ background: c }} aria-hidden />{i === 0 ? `até ${fmt.format(edges[0] ?? 0)}` : i === 4 ? `${fmt.format(edges[3] ?? 0)} ou mais` : `${fmt.format(edges[i - 1] ?? 0)} a ${fmt.format(edges[i] ?? 0)}`}</span>)}

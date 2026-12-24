@@ -28,6 +28,8 @@ geoip/
 Thumbs.db
 artifacts/
 .next-*/
+apps/collector/logs/
+apps/collector/.scheduler.lock
 .agents/
 skills-lock.json
 __pycache__/

@@ -2,8 +2,8 @@ import { cache } from 'react';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  getCoverage, getFacilities, getHospitalActivity, getNationalHealthSummary, getPanelValues, getVaccinePanel, readHealthBenchmarks, getIndicatorSeries, getLatestIndicators, getMapValues, getMunicipality, getResidentFlow,
-  getState, listHospitals, listMunicipalities, listStates, readUfHealthStory, resolveMunicipalityId, searchMunicipalities,
+  getCoverage, getFacilities, getHospitalActivity, getIndicatorRanking, getNationalHealthSummary, getPanelValues, getVaccinePanel, readHealthBenchmarks, getIndicatorSeries, getLatestIndicators, getMapValues, getMunicipality, getResidentFlow,
+  getState, listHospitals, listMunicipalities, listMunicipalityIbgeMap, listStates, readUfHealthStory, resolveMunicipalityId, searchMunicipalities, searchIndicatorValue,
 } from '@senadotracker/db';
 import { webPostgresPool } from '@/lib/postgres-pool';
 import { VACCINE_SLUGS } from '@/lib/health-targets';
@@ -17,10 +17,13 @@ export const isUf = (value: string): boolean => (UF_CODES as readonly string[]).
 export const loadStates = cache(() => listStates(pool()));
 export const loadState = cache((uf: string) => getState(pool(), uf));
 export const loadMunicipalities = cache((ufCode: number) => listMunicipalities(pool(), ufCode));
+export const loadMunicipalityIbgeMap = cache((ufCode: number) => listMunicipalityIbgeMap(pool(), ufCode));
 export const loadMunicipality = cache(async (code: string) => { const id = await resolveMunicipalityId(pool(), code); return id ? getMunicipality(pool(), id) : null; });
 export const loadIndicators = cache((entityId: number) => getLatestIndicators(pool(), entityId, 1));
 export const loadSeries = cache((entityId: number, code: string) => getIndicatorSeries(pool(), entityId, code));
 export const loadMapValues = cache((ufCode: number, code: string) => getMapValues(pool(), ufCode, code));
+export const loadIndicatorRanking = (o: Parameters<typeof getIndicatorRanking>[1]) => getIndicatorRanking(pool(), o);
+export const loadIndicatorSearch = (o: Parameters<typeof searchIndicatorValue>[1]) => searchIndicatorValue(pool(), o);
 export const loadCoverage = cache((ufCode: number) => getCoverage(pool(), ufCode));
 export const loadFacilities = cache((o: { municipalityId?: number; ufCode?: number }) => getFacilities(pool(), o));
 export const loadUfStory = cache((ufCode: number) => readUfHealthStory(pool(), ufCode));

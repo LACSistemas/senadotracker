@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ExternalLink, Scale, Crown, Tags, Calendar, Search } from 'lucide-react';
+import { ExternalLink, Scale, Crown, Tags, Search } from 'lucide-react';
 import { StatTile } from '@/components/commissions/stat-tile';
 import { GROUPS, groupMeta, inkOn, nf, pf, formatDate, type GroupKey } from '@/lib/proposicoes/taxonomy';
 
@@ -40,7 +40,7 @@ function ProposalCard({ item, themeLabel }: { item: PanelProposal; themeLabel?: 
   const ref = [sigla, [item.number, item.year].filter(Boolean).join('/')].filter(Boolean).join(' ');
   const canBecomeLaw = item.functionalGroup === PRINCIPAL;
   return (
-    <article className="card-elevated flex flex-col rounded-2xl border bg-card p-4 transition hover:shadow-md">
+    <article className="card-elevated prop-fade-in flex flex-col rounded-2xl border bg-card p-4 transition hover:shadow-md">
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded-md px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide"
           style={{ background: meta.color, color: inkOn(meta.color) }}>{sigla}</span>
@@ -138,7 +138,7 @@ export function ProposalsPanel({ proposals, proposalTotal, relatoriasTotal, them
           action={<span className="text-xs text-muted-foreground">projetos, PECs e medidas</span>} />
         <StatTile icon={Tags} value={nf.format(topThemes.length)} label="Temas principais"
           action={<span className="line-clamp-1 text-xs text-muted-foreground">{topThemes.slice(0, 3).join(', ') || 'sem tema publicado'}</span>} />
-        <StatTile icon={Calendar} value={topYear ? String(topYear[0]) : '—'} label="Ano com mais proposições"
+        <StatTile value={topYear ? String(topYear[0]) : '—'} label="Ano com mais proposições"
           action={<span className="text-xs text-muted-foreground">{topYear ? `${nf.format(topYear[1])} no período carregado` : 'sem data publicada'}</span>} />
       </div>
 

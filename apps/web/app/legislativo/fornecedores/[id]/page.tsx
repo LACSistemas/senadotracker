@@ -8,6 +8,7 @@ import { MultiLineChart, RankedBars } from '@/components/charts';
 import { BrazilValueMap } from '@/components/brazil-state-map';
 import { ContractCard, FinancialLadder, RelationSourceBar, RelationshipFingerprint, TwoRelationsPanel, type ContractCardData, type LadderRung } from '@/components/supplier-dossier';
 import { cn } from '@/lib/utils';
+import { CopyButton } from '@/components/copy-button';
 
 export const dynamic='force-dynamic';
 const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
@@ -113,7 +114,7 @@ export default async function GlobalSupplierPage({params,searchParams}:{params:P
 
   <header className="card-elevated surface-grid rounded-3xl border bg-card p-7 lg:p-10"><div className="grid gap-8 lg:grid-cols-[1.3fr_.7fr] lg:items-start">
     <div><p className="eyebrow">Fornecedor · {[hasParliamentary&&'gabinetes',hasChamberInstitutional&&'Câmara',hasSenateInstitutional&&'Senado'].filter(Boolean).join(' · ')||'papel não classificado'}</p><h1 className="display-title mt-3 text-[clamp(2rem,4vw,3.25rem)]">{detail.supplier.name??'Nome não publicado'}</h1>
-      <div className="mt-4 flex flex-wrap gap-2">{detail.identifiers.filter(item=>item.type==='cnpj'&&!item.masked&&item.validation==='valid').map(item=><span key={item.value} className="rounded-full border px-3 py-1 text-sm font-semibold">CNPJ {item.value}</span>)}</div>
+      <div className="mt-4 flex flex-wrap gap-2">{detail.identifiers.filter(item=>item.type==='cnpj'&&!item.masked&&item.validation==='valid').map(item=><span key={item.value} className="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-sm font-semibold">CNPJ {item.value}<CopyButton value={item.value} label="Copiar CNPJ"/></span>)}</div>
       {detail.names.length>1&&<p className="mt-3 text-sm text-muted-foreground">Também aparece como: {detail.names.slice(1).map(row=>String(row.name)).join(', ')} <span className="text-xs">(histórico de publicação, não cadastro da Receita)</span></p>}
       <p className="text-balance mt-5 max-w-xl text-lg leading-8 text-muted-foreground">{heroSentence}</p>
     </div>
