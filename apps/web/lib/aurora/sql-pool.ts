@@ -2,12 +2,12 @@ import { Pool } from 'pg';
 import { webPostgresPool } from '@/lib/postgres-pool';
 import { validateReadOnlySelect } from './sql-guard';
 
-// Sem papel de banco dedicado pra isso ainda (precisa de CREATE ROLE, que exige privilégio de
-// cluster/superusuário -- a credencial da aplicação não tem). Até existir `AURORA_SQL_DB_USER`/
-// `AURORA_SQL_DB_PASSWORD` (um papel só-leitura de verdade, com GRANT restrito a `civica_aurora_sql`),
-// esta conexão roda sob a MESMA credencial da aplicação -- por isso o validador de `sql-guard.ts` e a
-// transação `READ ONLY`/`search_path` abaixo são a única barreira real hoje, não um reforço de uma
-// separação que já existiria no Postgres.
+// Com AURORA_SQL_DB_USER/AURORA_SQL_DB_PASSWORD no ambiente (papel `aurora_sql_readonly`, criado via
+// scripts/aurora/create-readonly-role.sql por um superusuário -- CREATE ROLE exige privilégio de
+// cluster que a credencial da aplicação não tem), esta conexão roda sob esse papel restrito: isolamento
+// real em nível de banco, não só do validador de `sql-guard.ts`. Sem essas variáveis (ambiente sem o
+// papel ainda criado), cai pra credencial da aplicação -- aí o validador e a transação `READ ONLY`/
+// `search_path` abaixo são a única barreira.
 let singleton: Pool | undefined;
 function pool(): Pool {
   if (process.env.AURORA_SQL_DB_USER && process.env.AURORA_SQL_DB_PASSWORD) {
@@ -41,7 +41,10 @@ export async function runGuardedSelect(sqlInput: string): Promise<{ ok: true; da
     await client.query('BEGIN');
     await client.query('SET TRANSACTION READ ONLY');
     await client.query(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT_MS}'`);
-    await client.query('SET LOCAL search_path TO civica_aurora_sql');
+    // "public" só entra pra resolver unaccent()/similarity() (pg_trgm), instaladas lá -- não afeta o
+    // que o SQL pode acessar: sql-guard.ts já rejeita qualquer tabela/view fora do allowlist pelo texto
+    // da consulta, antes de chegar aqui, independente do search_path.
+    await client.query('SET LOCAL search_path TO civica_aurora_sql, public');
     const wrapped = `SELECT * FROM (${validated.sql}) AS _aurora_sql_wrap LIMIT ${MAX_ROWS + 1}`;
     const result = await client.query(wrapped);
     const truncado = result.rows.length > MAX_ROWS;

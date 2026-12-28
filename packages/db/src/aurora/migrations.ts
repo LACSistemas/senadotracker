@@ -2,12 +2,14 @@ import type { Pool } from 'pg';
 import { AURORA_DDL_V1 } from './ddl-v1.ts';
 import { AURORA_DDL_V2 } from './ddl-v2.ts';
 import { AURORA_DDL_V3 } from './ddl-v3-sql-views.ts';
+import { AURORA_DDL_V4 } from './ddl-v4-domain-views.ts';
 
 export interface AuroraMigration { version: number; name: string; sql: string }
 export const AURORA_MIGRATIONS: AuroraMigration[] = [
   { version: 1, name: 'civica_aurora_ddl_v1_usage', sql: AURORA_DDL_V1 },
   { version: 2, name: 'civica_aurora_ddl_v2_knowledge_chunks', sql: AURORA_DDL_V2 },
   { version: 3, name: 'civica_aurora_ddl_v3_sql_views', sql: AURORA_DDL_V3 },
+  { version: 4, name: 'civica_aurora_ddl_v4_domain_views', sql: AURORA_DDL_V4 },
 ];
 
 /** Aplica as migrations do schema civica_aurora de forma idempotente (lock consultivo + uma

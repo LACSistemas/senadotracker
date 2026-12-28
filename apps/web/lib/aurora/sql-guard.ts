@@ -12,7 +12,13 @@
 // olha depois de "FROM"/"JOIN" -- por isso vírgula dentro de uma cláusula FROM é proibida aqui, não só
 // desencorajada.
 
-export const ALLOWED_VIEWS = ['pessoas', 'votos', 'proposicao_temas', 'despesas'] as const;
+export const ALLOWED_VIEWS = [
+  'pessoas', 'votos', 'proposicao_temas', 'despesas',
+  'indicadores_territoriais', 'mandatos_executivos',
+  'educacao_ideb', 'educacao_saeb', 'educacao_escolas',
+  'tribunais_financas', 'tribunais_pessoal',
+  'emendas_parlamentares',
+] as const;
 const SCHEMA = 'civica_aurora_sql';
 
 const DENYLIST_KEYWORDS = [
