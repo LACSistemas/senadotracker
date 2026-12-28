@@ -94,5 +94,9 @@ export async function runAuroraChat(history: AuroraMessage[]): Promise<AuroraCha
     }
   }
 
-  return { reply: 'Não consegui concluir a resposta dentro do limite de consultas. Tente reformular a pergunta.', usage };
+  return {
+    reply:
+      'Não consegui montar essa resposta com os dados do Cívica -- pode ser que a pergunta precise ser mais específica, ou que o Cívica simplesmente não tenha essa informação ainda. Tente reformular ou perguntar sobre outro dado.',
+    usage,
+  };
 }

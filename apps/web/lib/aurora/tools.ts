@@ -1,6 +1,8 @@
 import type OpenAI from 'openai';
 import { searchAll, normalizeQuery } from '@/lib/search';
-import { profile, comparisonDashboard, personComparisonSetup, rankings, expenseCategoryTotals, comparisonYears } from '@/lib/data';
+import { profile, comparisonDashboard, personComparisonSetup, rankings, expenseCategoryTotals, comparisonYears, congressSupplierOverview, partyDetail } from '@/lib/data';
+import { personVotesFiltered } from '@/lib/person-vote-filter';
+import { runGuardedSelect } from './sql-pool';
 import { GLOSSARIO, type TermoChave } from '@/lib/glossario';
 import { loadIndicatorRanking, loadIndicatorSearch, loadStates } from '@/lib/exec-territory';
 import { MAP_METRICS } from '@/lib/territory-map-metrics';
@@ -91,7 +93,7 @@ export const AURORA_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     type: 'function',
     function: {
       name: 'comparar_parlamentares',
-      description: 'Compara 2 a 4 deputados ou senadores da MESMA casa lado a lado: custos, presença/participação em votações, proposições e relatorias, num ano. "ids" são os externalId numéricos (do resultado de buscar_entidade, só a parte numérica do id "camara:123"/"senado:456"), todos da mesma casa.',
+      description: 'Compara 2 a 4 deputados ou senadores da MESMA casa lado a lado: custos, presença/participação em votações, proposições, relatorias e concordância de voto (% de votações em que cada par votou igual), num ano. "ids" são os externalId numéricos (do resultado de buscar_entidade, só a parte numérica do id "camara:123"/"senado:456"), todos da mesma casa.',
       parameters: {
         type: 'object',
         properties: {
@@ -100,6 +102,25 @@ export const AURORA_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
           ano: { type: 'number', description: 'Ano da comparação. Se omitido, usa o ano mais recente disponível pra essa casa.' },
         },
         required: ['source', 'ids'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'votos_do_parlamentar',
+      description: 'Lista votações nominais de plenário de UM deputado ou senador, com filtros opcionais que podem ser combinados livremente: tema da proposição (ex: "Saúde", "Educação"), direção do próprio voto (sim/não/abstenção) e alinhamento com a posição majoritária de um PARTIDO na mesma votação. Use pra qualquer pergunta do tipo "quais PLs de [tema] [pessoa] votou [sim/não]", "em quais votações [pessoa] votou igual ao partido [X]", "[pessoa] já votou contra o [partido Y]?" -- sem precisar de uma tool nova pra cada combinação. Pra "quem vota MAIS junto ao partido X, a pessoa A ou a pessoa B?" (comparação entre duas pessoas quanto ao alinhamento com um PARTIDO, não entre si), chame esta tool uma vez pra cada pessoa com o mesmo "alinhado_com_partido" e ano, e compare "percentual_alinhamento" das duas respostas -- nunca a contagem bruta, que não é comparável entre pessoas com números de votos diferentes. Só use "comparar_parlamentares" quando a pergunta for a concordância das duas pessoas ENTRE SI (sem envolver um partido terceiro).',
+      parameters: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', enum: ['camara', 'senado'] },
+          externalId: { type: 'string', description: 'Identificador numérico da pessoa (de buscar_entidade), sem o prefixo da fonte.' },
+          tema: { type: 'string', description: 'Tema da proposição votada (ex: "Saúde", "Educação", "Economia", "Defesa e Segurança"). Opcional -- omita pra qualquer tema.' },
+          voto: { type: 'string', enum: ['sim', 'nao', 'abstencao'], description: 'Direção do voto da própria pessoa. Opcional -- omita pra qualquer direção.' },
+          alinhado_com_partido: { type: 'string', description: 'Sigla de um partido (ex: "PT", "PL"). Se dado, só retorna votações em que a pessoa votou igual à posição majoritária desse partido na mesma votação, e a resposta inclui "percentual_alinhamento" (o campo certo pra comparar duas pessoas entre si quanto a esse partido). Opcional.' },
+          ano: { type: 'number', description: 'Ano das votações. Se omitido, usa o ano mais recente disponível pra essa casa.' },
+        },
+        required: ['source', 'externalId'],
       },
     },
   },
@@ -123,6 +144,37 @@ export const AURORA_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
           limite: { type: 'number', description: 'Quantos nomes retornar. Padrão 10, máximo 20.' },
         },
         required: ['casa', 'dimensao'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'bancada_partido_por_uf',
+      description: 'Conta quantos senadores e/ou deputados de UM partido existem em cada UF -- use pra "qual estado tem mais/menos senadores/deputados do <partido>" ou pra ver onde a bancada de um partido está concentrada. Não compara partidos entre si (pra bancada total de um partido, sem quebra por UF, isso já vem no resultado mesmo assim, em "total_parlamentares").',
+      parameters: {
+        type: 'object',
+        properties: {
+          partido: { type: 'string', description: 'Sigla do partido (ex: "PT", "PL").' },
+          casa: { type: 'string', enum: ['camara', 'senado'], description: 'Se omitido, soma deputados e senadores juntos por UF.' },
+          ano: { type: 'number', description: 'Se omitido, usa o ano mais recente disponível.' },
+        },
+        required: ['partido'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'maiores_fornecedores',
+      description: 'Lista o fornecedor que mais recebeu dinheiro do Congresso (Câmara e/ou Senado) num ano -- soma cota parlamentar paga a esse CNPJ com despesa institucional (contratos/compras da própria Casa), e também cada uma separada. Use pra "qual fornecedor mais recebeu/faturou/ganhou dinheiro do Congresso/Câmara/Senado".',
+      parameters: {
+        type: 'object',
+        properties: {
+          casa: { type: 'string', enum: ['camara', 'senado'], description: 'Se omitido, soma Câmara e Senado juntos.' },
+          ano: { type: 'number', description: 'Se omitido, usa o ano mais recente com publicação real (nunca o ano corrente do calendário sem checar se já tem dado).' },
+        },
+        required: [],
       },
     },
   },
@@ -260,6 +312,24 @@ export const AURORA_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'consultar_dados',
+      description:
+        'Roda uma consulta SQL (um único SELECT, só leitura) contra views de dado legislativo do Cívica, pra perguntas que nenhuma outra tool cobre -- agregações, comparações ou cruzamentos novos que não têm forma pronta (ex: "qual partido mais votou Sim em pautas de Educação em 2026", "quantos deputados do PL faltaram mais de 10 votações", "gasto médio de cota por UF"). SEMPRE prefira uma tool nomeada quando ela já cobre a pergunta (mais rápida e já testada); use esta só quando nenhuma serve. Views disponíveis, todas no schema "civica_aurora_sql" (use o nome sem prefixo, ex: "FROM votos"):\n' +
+        '- "pessoas" (source, person_external_id, name, uf, party): cadastro de deputados/senadores ativos.\n' +
+        '- "votos" (source, year, deliberation_id, person_external_id, person_party_no_voto, voto_bruto, direcao [\'sim\'/\'nao\'/\'abstencao\'/\'obstrucao\' já normalizado, NULL se não for voto direcional], data_votacao, orgao [\'PLEN\'=plenário, outro=comissão], proposal_id, pl, descricao, resultado_votacao, fonte_oficial): um voto nominal por linha, qualquer casa/ano/órgão -- "person_party_no_voto" é o partido da pessoa NAQUELE voto (não o atual).\n' +
+        '- "proposicao_temas" (source, proposal_id, tema): classificação temática de proposições (join por "source" e "proposal_id" com "votos"; cobertura é parcial -- nem toda proposição tem tema).\n' +
+        '- "despesas" (source, person_external_id, year, month, category, valor_liquido_centavos, supplier): despesa de cota parlamentar por pessoa/mês/categoria.\n' +
+        'Regras: só SELECT (sem CTE/"WITH"), uma instrução, sem ";" interno nem comentário, sempre com JOIN explícito (nunca vírgula na cláusula FROM), nenhuma outra tabela/schema além das 4 acima. Resultado limitado a 200 linhas. Se a consulta for rejeitada, o erro diz o motivo -- ajuste e tente de novo, no máximo mais uma vez; se continuar falhando, desista e diga ao usuário que não conseguiu montar essa consulta.',
+      parameters: {
+        type: 'object',
+        properties: { sql: { type: 'string', description: 'A consulta SELECT, usando só as views listadas na descrição.' } },
+        required: ['sql'],
+      },
+    },
+  },
 ];
 
 async function toolBuscarEntidade(args: Record<string, unknown>): Promise<unknown> {
@@ -313,8 +383,16 @@ async function toolCompararParlamentares(args: Record<string, unknown>): Promise
 
   const resultado = await comparisonDashboard(source, ano, ids);
   if (resultado.status !== 'available') return { erro: 'comparacao_indisponivel' };
-  const { people, expenses, costs, cabinet, benchmarks, coverage } = resultado.data;
+  const { people, expenses, costs, cabinet, benchmarks, coverage, agreements } = resultado.data;
   const root = source === 'camara' ? 'deputados' : 'senadores';
+  const nomePorId = new Map(people.map((p) => [p.profile.externalId, p.profile.name]));
+  const concordancia = agreements.map((a) => ({
+    pessoaA: nomePorId.get(a.leftId) ?? a.leftId,
+    pessoaB: nomePorId.get(a.rightId) ?? a.rightId,
+    percentual_concordancia: a.ratio,
+    votacoes_em_comum: a.total,
+    votacoes_concordantes: a.equal,
+  }));
   // Achado real testando ao vivo: a primeira versão repassava "profile" inteiro por pessoa (o mesmo
   // contrato enriquecido de página, com um array "events" de histórico de carreira) -- grande o
   // bastante pra estourar o orçamento de caracteres e cortar fora, na truncagem, os números de
@@ -332,7 +410,54 @@ async function toolCompararParlamentares(args: Record<string, unknown>): Promise
     participacao: p.participation,
     producao: p.production,
   }));
-  return { ano, pessoas, gastos: expenses.map(({ months, ...rest }) => rest), custos: costs, gabinete: cabinet, referencia: benchmarks, cobertura: coverage };
+  return { ano, pessoas, gastos: expenses.map(({ months, ...rest }) => rest), custos: costs, gabinete: cabinet, concordancia_de_voto: concordancia, referencia: benchmarks, cobertura: coverage };
+}
+
+async function toolVotosDoParlamentar(args: Record<string, unknown>): Promise<unknown> {
+  const source = args.source === 'senado' ? 'senado' : args.source === 'camara' ? 'camara' : null;
+  const externalId = String(args.externalId ?? '').trim();
+  if (!source || !/^\d+$/.test(externalId)) return { erro: 'parametros_invalidos' };
+  const voteFilter = args.voto === 'sim' || args.voto === 'nao' || args.voto === 'abstencao' ? (args.voto as 'sim' | 'nao' | 'abstencao') : null;
+  const theme = typeof args.tema === 'string' && args.tema.trim() ? args.tema.trim() : null;
+  const alinhadoComPartido = typeof args.alinhado_com_partido === 'string' && args.alinhado_com_partido.trim() ? args.alinhado_com_partido.trim().toUpperCase() : null;
+
+  let ano = Number.isInteger(args.ano) ? (args.ano as number) : null;
+  if (!ano) {
+    const setup = await personComparisonSetup(source);
+    ano = setup.status === 'available' ? (setup.data.years[0] ?? null) : null;
+    if (!ano) return { erro: 'ano_indisponivel_para_essa_casa' };
+  }
+
+  const resultado = await personVotesFiltered(source, externalId, { year: ano, theme, voteFilter, alignedWithParty: alinhadoComPartido });
+  if (!resultado) return { erro: 'votos_indisponiveis' };
+  if (theme && !resultado.themeMatched) return { erro: 'tema_nao_encontrado', tema_pedido: theme };
+  const root = source === 'camara' ? 'deputados' : 'senadores';
+  return {
+    ano: resultado.year,
+    tema: resultado.themeMatched,
+    total_encontrado: resultado.total,
+    href: `/legislativo/${root}/${externalId}`,
+    // Pra comparar DUAS pessoas (ex: "quem vota mais junto ao PT, A ou B?"), use sempre
+    // "percentual_alinhamento", nunca "votacoes_alinhadas" bruto: cada pessoa pode ter um número
+    // diferente de votações registradas no universo, então só o percentual sobre o mesmo
+    // "universo_comparavel" é comparável entre as duas.
+    alinhamento_com_partido: resultado.alignment
+      ? {
+          partido: resultado.alignment.partido,
+          universo_comparavel: resultado.alignment.universoComparavel,
+          votacoes_alinhadas: resultado.alignment.votosAlinhados,
+          percentual_alinhamento: resultado.alignment.percentualAlinhamento,
+        }
+      : null,
+    votos: resultado.items.map((item) => ({
+      data: item.date,
+      voto: item.vote,
+      pl: item.proposalLabel,
+      descricao: item.description,
+      resultado_da_votacao: item.result,
+      fonte_oficial: item.officialUrl,
+    })),
+  };
 }
 
 function rankingUnidade(dimension: string): 'reais' | 'proporcao' | 'contagem' {
@@ -385,6 +510,78 @@ async function toolRanking(args: Record<string, unknown>): Promise<unknown> {
       href: `/legislativo/${root}/${item.externalId}`,
       valor: unidade === 'reais' ? Math.round(item.value) / 100 : item.value,
     })),
+  };
+}
+
+async function toolBancadaPartidoPorUf(args: Record<string, unknown>): Promise<unknown> {
+  const partido = String(args.partido ?? '').trim().toUpperCase();
+  if (!partido) return { erro: 'partido_obrigatorio' };
+  const casa = args.casa === 'senado' ? 'senado' : args.casa === 'camara' ? 'camara' : null;
+  const ano = Number.isInteger(args.ano) ? (args.ano as number) : undefined;
+  const resultado = await partyDetail(partido, ano);
+  if (resultado.status !== 'available' || !resultado.data) return { erro: 'partido_nao_encontrado' };
+  const data = resultado.data as { year: number; people: Array<{ source: string; profile: { uf?: string | null } }> };
+  const pessoas = data.people.filter((p) => !casa || p.source === casa);
+  const porUf = new Map<string, number>();
+  for (const p of pessoas) {
+    const uf = p.profile.uf;
+    if (!uf) continue;
+    porUf.set(uf, (porUf.get(uf) ?? 0) + 1);
+  }
+  const ranking = [...porUf.entries()].map(([uf, contagem]) => ({ uf, contagem })).sort((a, b) => b.contagem - a.contagem || a.uf.localeCompare(b.uf));
+  return {
+    partido,
+    casa: casa ?? 'senado_e_camara',
+    ano: data.year,
+    total_parlamentares: pessoas.length,
+    por_uf: ranking,
+    href: `/legislativo/partidos/${partido}`,
+  };
+}
+
+async function toolMaioresFornecedores(args: Record<string, unknown>): Promise<unknown> {
+  const casaArg = args.casa === 'senado' ? 'SENADO' : args.casa === 'camara' ? 'CAMARA' : 'all';
+  const anoPedido = Number.isInteger(args.ano) ? (args.ano as number) : undefined;
+  const primeira = await congressSupplierOverview({ year: anoPedido, house: casaArg });
+  if (primeira.status !== 'available') return { erro: 'sem_dado_de_fornecedores' };
+  type Overview = {
+    year: number;
+    years: number[];
+    totalObservedCents: number;
+    suppliersLinked: number;
+    topSupplier: { supplierId: string; name: string; parliamentary: number; institutional: number; total: number } | null;
+    topSupplierParliamentary: { supplierId: string; name: string; parliamentary: number; institutional: number; total: number } | null;
+    topSupplierInstitutional: { supplierId: string; name: string; parliamentary: number; institutional: number; total: number } | null;
+  };
+  let data = primeira.data as Overview;
+  // Achado real: esta tool nunca devolve "unavailable" -- se o ano (pedido ou o ano corrente do
+  // calendário, usado como padrão) ainda não tem publicação, ela só devolve tudo nulo/zerado em vez
+  // de avisar. Detecta esse caso pelos 3 "maior fornecedor" vindo nulos e, só quando o ano não foi
+  // pedido explicitamente, tenta de novo com o ano mais recente que a própria tool diz ter publicação.
+  const semDado = !data.topSupplier && !data.topSupplierParliamentary && !data.topSupplierInstitutional;
+  if (semDado && !anoPedido && data.years?.length && data.years[0] !== data.year) {
+    const retry = await congressSupplierOverview({ year: data.years[0], house: casaArg });
+    if (retry.status === 'available') data = retry.data as Overview;
+  }
+  const fornecedor = (row: Overview['topSupplier']) =>
+    row
+      ? {
+          nome: row.name,
+          valor_total_reais: Math.round(row.total) / 100,
+          valor_cota_parlamentar_reais: Math.round(row.parliamentary) / 100,
+          valor_despesa_institucional_reais: Math.round(row.institutional) / 100,
+          href: `/legislativo/fornecedores/${row.supplierId}`,
+        }
+      : null;
+  return {
+    casa: casaArg === 'all' ? 'senado_e_camara' : casaArg === 'CAMARA' ? 'camara' : 'senado',
+    ano: data.year,
+    anos_disponiveis: data.years,
+    total_observado_reais: Math.round(data.totalObservedCents) / 100,
+    fornecedores_vinculados: data.suppliersLinked,
+    maior_fornecedor: fornecedor(data.topSupplier),
+    maior_fornecedor_cota_parlamentar: fornecedor(data.topSupplierParliamentary),
+    maior_fornecedor_despesa_institucional: fornecedor(data.topSupplierInstitutional),
   };
 }
 
@@ -613,11 +810,22 @@ async function toolBuscarConhecimento(args: Record<string, unknown>): Promise<{ 
   };
 }
 
+async function toolConsultarDados(args: Record<string, unknown>): Promise<unknown> {
+  const sql = String(args.sql ?? '').trim();
+  if (!sql) return { erro: 'sql_obrigatoria' };
+  const resultado = await runGuardedSelect(sql);
+  if (!resultado.ok) return { erro: resultado.erro };
+  return { colunas: resultado.data.colunas, linhas: resultado.data.linhas, truncado_em_200_linhas: resultado.data.truncado };
+}
+
 export interface ToolExecutionResult { content: string; usage: AuroraUsage[] }
 
-/** Nunca deixa o modelo rodar SQL ou chamar função arbitrária: só os casos abaixo existem. Qualquer
- * erro (dado indisponível, argumento ruim) vira um objeto de erro pro modelo explicar ao usuário,
- * nunca uma exceção que derruba a resposta inteira. */
+/** "consultar_dados" é a ÚNICA forma do modelo rodar SQL, e mesmo essa não é arbitrária: toda consulta
+ * passa por `validateReadOnlySelect` (só SELECT, só as 4 views de `civica_aurora_sql`, sem CTE/`;`/
+ * comentário/função-como-tabela/join por vírgula) e roda numa transação `READ ONLY` com timeout -- ver
+ * `sql-guard.ts`/`sql-pool.ts`. Fora isso, nenhum caso abaixo chama função arbitrária; qualquer erro
+ * (dado indisponível, argumento ruim) vira um objeto de erro pro modelo explicar ao usuário, nunca uma
+ * exceção que derruba a resposta inteira. */
 export async function runAuroraTool(name: string, rawArgs: string): Promise<ToolExecutionResult> {
   let args: Record<string, unknown>;
   try {
@@ -635,8 +843,14 @@ export async function runAuroraTool(name: string, rawArgs: string): Promise<Tool
         return { content: boundedJson(toolExplicarTermo(args)), usage: [] };
       case 'comparar_parlamentares':
         return { content: boundedJson(await toolCompararParlamentares(args)), usage: [] };
+      case 'votos_do_parlamentar':
+        return { content: boundedJson(await toolVotosDoParlamentar(args)), usage: [] };
       case 'ranking':
         return { content: boundedJson(await toolRanking(args)), usage: [] };
+      case 'bancada_partido_por_uf':
+        return { content: boundedJson(await toolBancadaPartidoPorUf(args)), usage: [] };
+      case 'maiores_fornecedores':
+        return { content: boundedJson(await toolMaioresFornecedores(args)), usage: [] };
       case 'gastos_por_categoria':
         return { content: boundedJson(await toolGastosPorCategoria(args)), usage: [] };
       case 'indicador_territorial':
@@ -655,6 +869,8 @@ export async function runAuroraTool(name: string, rawArgs: string): Promise<Tool
         const { data, usage } = await toolBuscarConhecimento(args);
         return { content: boundedJson(data), usage };
       }
+      case 'consultar_dados':
+        return { content: boundedJson(await toolConsultarDados(args)), usage: [] };
       default:
         return { content: JSON.stringify({ erro: 'ferramenta_desconhecida' }), usage: [] };
     }
